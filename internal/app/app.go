@@ -34,6 +34,17 @@ var version = "dev"
 // pendingTTL — через сколько неподтверждённый запрос переходит в expired (ТЗ §7).
 const pendingTTL = 30 * time.Minute
 
+// Напоминания о незакрытых переводах после /endgame (ТЗ §8.7).
+const (
+	// settleReminderInterval — через сколько после завершения игры (и после прошлого
+	// напоминания) бот снова напоминает о незакрытых переводах.
+	settleReminderInterval = 48 * time.Hour
+	// settleReminderMax — сколько всего напоминаний отправляется по одной игре.
+	settleReminderMax = 2
+	// settleReminderCheckEvery — как часто джоб ищет игры, которым пора напомнить.
+	settleReminderCheckEvery = 10 * time.Minute
+)
+
 // Run поднимает сервис и блокируется до SIGINT/SIGTERM.
 func Run(ctx context.Context, cfg *config.Config) error {
 	a, err := tg.NewApp(ctx, infraConfig(cfg))
@@ -145,7 +156,27 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	logger.Info(ctx).Str("telegram_mode", cfg.TelegramMode).Str("http_port", cfg.HTTPPort).Msg("starting poker-bank")
 
-	return a.Run(ctx, bot, srv, expirePendingJob(pendingSvc, h), publishMenuJob(client))
+	return a.Run(ctx, bot, srv, expirePendingJob(pendingSvc, h), settleReminderJob(gameSvc, h), publishMenuJob(client))
+}
+
+// settleReminderJob раз в settleReminderCheckEvery ищет завершённые игры с незакрытыми
+// переводами, которым пора напомнить, и отвечает на их план переводов в чате.
+func settleReminderJob(games *service.GameService, h *telegram.Handler) tg.ComponentFunc {
+	return func(ctx context.Context) error {
+		ticker := time.NewTicker(settleReminderCheckEvery)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				for _, r := range games.ClaimSettleReminders(ctx, settleReminderInterval, settleReminderMax) {
+					h.SettleReminder(ctx, r)
+				}
+			}
+		}
+	}
 }
 
 // expirePendingJob раз в минуту переводит старые pending-запросы в expired

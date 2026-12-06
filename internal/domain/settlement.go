@@ -15,6 +15,14 @@ type Settlement struct {
 	ReceivedAt *time.Time
 }
 
+// SettleReminder — завершённая игра, по которой пора напомнить о незакрытых переводах:
+// ответом на сообщение с планом переводов в чате игры.
+type SettleReminder struct {
+	GameID          int64
+	ChatID          int64
+	SettleMessageID int64
+}
+
 // SettlementMark — итог установки или переключения отметки игрока на одном переводе.
 type SettlementMark int
 
