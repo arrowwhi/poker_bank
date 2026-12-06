@@ -14,3 +14,20 @@ type Settlement struct {
 	IsReceived bool
 	ReceivedAt *time.Time
 }
+
+// SettlementToggle — итог переключения отметки игрока на одном переводе.
+type SettlementToggle int
+
+const (
+	// SettlementMarked — отметка поставлена («оплатил» или «получил»).
+	SettlementMarked SettlementToggle = iota + 1
+	// SettlementUnmarked — отметка снята.
+	SettlementUnmarked
+	// SettlementNotYours — игрок не отправитель и не получатель перевода.
+	SettlementNotYours
+	// SettlementClosed — перевод отмечен обеими сторонами, менять его нельзя.
+	SettlementClosed
+)
+
+// Closed сообщает, что перевод отмечен и отправителем, и получателем.
+func (s *Settlement) Closed() bool { return s.IsPaid && s.IsReceived }

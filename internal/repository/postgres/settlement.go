@@ -19,20 +19,6 @@ func NewSettlementRepo(db *infrapg.Pool) *SettlementRepo {
 	return &SettlementRepo{db: db}
 }
 
-// InsertBulk inserts a slice of settlements into the database.
-func (r *SettlementRepo) InsertBulk(ctx context.Context, settlements []domain.Settlement) error {
-	for _, s := range settlements {
-		_, err := r.db.Exec(ctx, `
-			INSERT INTO settlements (game_id, from_tg_id, to_tg_id, amount_rub)
-			VALUES ($1,$2,$3,$4)
-		`, s.GameID, s.FromTgID, s.ToTgID, s.AmountRub)
-		if err != nil {
-			return fmt.Errorf("insert settlement: %w", err)
-		}
-	}
-	return nil
-}
-
 // ListByGame returns all settlements for the given game ordered by ID.
 func (r *SettlementRepo) ListByGame(ctx context.Context, gameID int64) ([]domain.Settlement, error) {
 	rows, err := r.db.Query(ctx, `
@@ -53,18 +39,6 @@ func (r *SettlementRepo) ListByGame(ctx context.Context, gameID int64) ([]domain
 		ss = append(ss, s)
 	}
 	return ss, rows.Err()
-}
-
-// MarkPaid marks a settlement as paid and records the payment timestamp.
-func (r *SettlementRepo) MarkPaid(ctx context.Context, id int64) error {
-	_, err := r.db.Exec(ctx,
-		`UPDATE settlements SET is_paid = true, paid_at = now() WHERE id = $1`,
-		id,
-	)
-	if err != nil {
-		return fmt.Errorf("mark settlement paid: %w", err)
-	}
-	return nil
 }
 
 // MarkByPlayer marks the player's outgoing settlements as paid and incoming ones
@@ -96,6 +70,60 @@ func (r *SettlementRepo) MarkByPlayer(ctx context.Context, gameID, tgID int64) (
 		return 0, err
 	}
 	return changed, nil
+}
+
+// ToggleOne переключает отметку игрока tgID на одном переводе игры: отправитель
+// ставит или снимает «оплатил», получатель — «получил». Строка блокируется
+// (SELECT … FOR UPDATE), поэтому одновременные нажатия выполняются по очереди.
+// Перевод, отмеченный обеими сторонами, закрыт и не меняется. Если перевода с таким
+// id в игре нет — ошибка, оборачивающая infrapg.ErrNoRows.
+func (r *SettlementRepo) ToggleOne(ctx context.Context, gameID, settlementID, tgID int64) (domain.SettlementToggle, error) {
+	var res domain.SettlementToggle
+	err := r.db.InTx(ctx, func(ctx context.Context) error {
+		var from, to int64
+		var paid, received bool
+		err := r.db.QueryRow(ctx, `
+			SELECT from_tg_id, to_tg_id, is_paid, is_received
+			FROM settlements WHERE id = $1 AND game_id = $2
+			FOR UPDATE
+		`, settlementID, gameID).Scan(&from, &to, &paid, &received)
+		if err != nil {
+			return fmt.Errorf("lock settlement: %w", err)
+		}
+
+		switch {
+		case from != tgID && to != tgID:
+			res = domain.SettlementNotYours
+			return nil
+		case paid && received:
+			res = domain.SettlementClosed
+			return nil
+		}
+
+		var query string
+		if from == tgID {
+			query = `UPDATE settlements
+				SET is_paid = NOT is_paid, paid_at = CASE WHEN is_paid THEN NULL ELSE now() END
+				WHERE id = $1 RETURNING is_paid`
+		} else {
+			query = `UPDATE settlements
+				SET is_received = NOT is_received, received_at = CASE WHEN is_received THEN NULL ELSE now() END
+				WHERE id = $1 RETURNING is_received`
+		}
+		var marked bool
+		if err := r.db.QueryRow(ctx, query, settlementID).Scan(&marked); err != nil {
+			return fmt.Errorf("toggle settlement: %w", err)
+		}
+		res = domain.SettlementUnmarked
+		if marked {
+			res = domain.SettlementMarked
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res, nil
 }
 
 // ListOpenByPlayer — незакрытые переводы игрока в завершённых играх: исходящие без отметки

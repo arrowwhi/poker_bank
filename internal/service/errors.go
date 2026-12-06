@@ -23,6 +23,14 @@ var (
 	ErrBadRate         = errors.New("rate must be positive and proportional")
 	ErrNotRequester    = errors.New("only the requester can withdraw the request")
 	ErrDealerNotIdle   = errors.New("dealer was active recently")
+
+	// Отметки переводов после игры.
+	ErrGameNotFinished    = errors.New("game is not finished")
+	ErrSettlementNotFound = errors.New("settlement not found in this game")
+	ErrNotYourSettlement  = errors.New("player is neither the sender nor the receiver of the settlement")
+	ErrSettlementClosed   = errors.New("settlement is already paid and received")
+	ErrAlreadyMarked      = errors.New("all player's settlements are already marked")
+	ErrNotInSettlements   = errors.New("player has no settlements in this game")
 )
 
 // ActiveParticipantsError — завершить игру нельзя: игроки ещё не сделали cash-out.

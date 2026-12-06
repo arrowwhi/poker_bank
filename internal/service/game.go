@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	infrapg "github.com/arrowwhi/infrastructure/connections/postgres"
 	"github.com/arrowwhi/infrastructure/observability/logger"
@@ -124,10 +125,59 @@ func (s *GameService) ListSettlements(ctx context.Context, gameID int64) ([]doma
 	return s.settlements.ListByGame(ctx, gameID)
 }
 
-// MarkSettlementsByPlayer marks the player's transfers as paid (outgoing) and
-// received (incoming). Returns the number of changed transfers.
-func (s *GameService) MarkSettlementsByPlayer(ctx context.Context, gameID, tgID int64) (int64, error) {
-	return s.settlements.MarkByPlayer(ctx, gameID, tgID)
+// MarkSettlementsByPlayer — общая кнопка «Я оплатил / получил»: отмечает все переводы
+// игрока в завершённой игре g (исходящие — «оплатил», входящие — «получил»). Только
+// ставит отметки, ничего не снимает. Ошибки: ErrGameNotFinished; ErrAlreadyMarked —
+// все отметки игрока уже стоят; ErrNotInSettlements — игрока нет в переводах.
+func (s *GameService) MarkSettlementsByPlayer(ctx context.Context, g *domain.Game, tgID int64) error {
+	if g.Status != domain.GameStatusFinished {
+		return ErrGameNotFinished
+	}
+	changed, err := s.settlements.MarkByPlayer(ctx, g.ID, tgID)
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		return nil
+	}
+	settlements, err := s.settlements.ListByGame(ctx, g.ID)
+	if err != nil {
+		return err
+	}
+	for _, st := range settlements {
+		if st.FromTgID == tgID || st.ToTgID == tgID {
+			return ErrAlreadyMarked
+		}
+	}
+	return ErrNotInSettlements
+}
+
+// ToggleSettlement — кнопка одного перевода: ставит или снимает отметку игрока на
+// переводе settlementID завершённой игры g (отправитель — «оплатил», получатель —
+// «получил»). Возвращает true, если отметка поставлена, false — если снята. Ошибки:
+// ErrGameNotFinished, ErrSettlementNotFound, ErrNotYourSettlement, ErrSettlementClosed.
+func (s *GameService) ToggleSettlement(ctx context.Context, g *domain.Game, settlementID, tgID int64) (bool, error) {
+	if g.Status != domain.GameStatusFinished {
+		return false, ErrGameNotFinished
+	}
+	res, err := s.settlements.ToggleOne(ctx, g.ID, settlementID, tgID)
+	if errors.Is(err, infrapg.ErrNoRows) {
+		return false, ErrSettlementNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	switch res {
+	case domain.SettlementMarked:
+		return true, nil
+	case domain.SettlementUnmarked:
+		return false, nil
+	case domain.SettlementNotYours:
+		return false, ErrNotYourSettlement
+	case domain.SettlementClosed:
+		return false, ErrSettlementClosed
+	}
+	return false, fmt.Errorf("toggle settlement: unexpected result %d", res)
 }
 
 // GetGame retrieves a game by its primary key.
