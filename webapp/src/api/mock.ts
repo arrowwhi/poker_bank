@@ -554,8 +554,9 @@ export class MockApi implements BankirApi {
   async settle(id: number) {
     await delay();
     const g = this.game(id);
+    if (g.status !== 'finished') fail(409, 'not_finished', 'Игра ещё не завершена');
     const mine = (g.settlements ?? []).filter((s) => s.from.id === ME || s.to.id === ME);
-    if (!mine.length) fail(409, 'not_in_settlements', 'Вас нет в переводах');
+    if (!mine.length) fail(409, 'not_in_settlements', 'Вас нет в переводах этой игры');
     const now = iso(Date.now());
     let changed = false;
     for (const s of mine) {
@@ -563,6 +564,24 @@ export class MockApi implements BankirApi {
       if (s.to.id === ME && !s.is_received) { s.is_received = true; s.received_at = now; changed = true; }
     }
     if (!changed) fail(409, 'already_marked', 'Уже отмечено');
+    return this.detail(g);
+  }
+
+  async toggleSettlement(id: number, sid: number) {
+    await delay();
+    const g = this.game(id);
+    if (g.status !== 'finished') fail(409, 'not_finished', 'Игра ещё не завершена');
+    const s = (g.settlements ?? []).find((x) => x.id === sid) ?? fail(404, 'settlement_not_found', 'Перевод не найден');
+    if (s.from.id !== ME && s.to.id !== ME) fail(403, 'not_your_settlement', 'Это не ваш перевод');
+    if (s.is_paid && s.is_received) fail(409, 'settlement_closed', 'Перевод уже закрыт');
+    const now = iso(Date.now());
+    if (s.from.id === ME) {
+      s.is_paid = !s.is_paid;
+      s.paid_at = s.is_paid ? now : null;
+    } else {
+      s.is_received = !s.is_received;
+      s.received_at = s.is_received ? now : null;
+    }
     return this.detail(g);
   }
 

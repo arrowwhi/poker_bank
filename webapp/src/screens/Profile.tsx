@@ -26,13 +26,15 @@ export function Profile({ userId, chatId: initialChat }: { userId?: number; chat
   const streak = useMemo(() => (s ? plusStreaks(s.history) : { best: 0, current: 0 }), [s]);
   const bw = useMemo(() => (s ? bestWorst(s.history) : {}), [s]);
 
-  // Отметка уходит одним запросом: повторный тап по той же кнопке, пока она в полёте, игнорируется.
+  // Отметка ставится только на этом переводе (не на всех переводах игры). Уходит одним запросом:
+  // повторный тап по той же кнопке, пока она в полёте, игнорируется. Отмеченный перевод пропадает
+  // из списка; снять отметку можно на экране итогов игры.
   const [marking, setMarking] = useState<number | null>(null);
   const markDebt = async (d: OpenDebt) => {
     if (marking !== null) return;
     setMarking(d.id);
     try {
-      await api.settle(d.game_id);
+      await api.toggleSettlement(d.game_id, d.id);
       haptic.success();
       toast(d.direction === 'out' ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено', 'success');
       await st.reload();

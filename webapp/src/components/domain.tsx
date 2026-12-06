@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { Chat, GameSummary, Participant, PendingAction, Settlement, User } from '../api';
 import { ago, chips, dateShort, handle, netClass, plural, rub, signedRub, time } from '../lib/format';
 import type { SeriesPoint } from '../lib/stats';
@@ -90,17 +91,22 @@ export function GameCard({ g, meId, onClick }: { g: GameSummary; meId: number; o
   );
 }
 
-/** Строка перевода: 🟢 у отправителя — «оплатил», у получателя — «получил». */
-export function SettlementRow({ s, meId }: { s: Settlement; meId: number }) {
+/**
+ * Строка перевода: 🟢 у отправителя — «оплатил», у получателя — «получил».
+ * num — номер перевода в плане (тот же, что в сообщении бота), action — кнопка справа.
+ */
+export function SettlementRow({ s, meId, num, action }: { s: Settlement; meId: number; num?: number; action?: ReactNode }) {
   const name = (u: User, marked: boolean) => (
     <span className={`ellipsis ${marked ? 'marked' : ''}`}>{marked ? '🟢' : ''}{who(u, meId)}</span>
   );
   return (
     <div className="settle-row">
+      {num !== undefined && <span className="num tabular">{num}.</span>}
       {name(s.from, s.is_paid)}
       <span className="arrow">→</span>
       {name(s.to, s.is_received)}
       <span className="amt tabular">{rub(s.amount_rub)}</span>
+      {action}
     </div>
   );
 }

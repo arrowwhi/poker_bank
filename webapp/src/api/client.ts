@@ -21,8 +21,12 @@ export type ApiErrorCode =
   | 'already_pending'
   | 'already_in_game'
   | 'busy_in_other_game' // игрок уже в другой активной игре (details: BusyRef)
-  | 'not_in_settlements'
-  | 'already_marked'
+  | 'not_in_settlements' // /settle: пользователя нет в переводах игры
+  | 'already_marked' // /settle: все свои переводы уже отмечены
+  | 'not_finished' // отметка перевода в незавершённой игре
+  | 'settlement_not_found' // /settlements/:sid/mark: перевода нет в этой игре
+  | 'not_your_settlement' // /settlements/:sid/mark: пользователь не отправитель и не получатель
+  | 'settlement_closed' // /settlements/:sid/mark: перевод оплачен и получен, менять нельзя
   | 'game_exists' // POST /games: в чате уже есть active
   | 'bad_rate'
   | 'forbidden'
@@ -92,8 +96,13 @@ export interface BankirApi {
   transferDealer(gameId: number, userId: number): Promise<GameDetail>;
 
   // ── итоги ──
-  /** POST /api/games/:id/settle — кнопка «Я оплатил / получил» */
+  /** POST /api/games/:id/settle — общая кнопка «Я оплатил / получил»: отмечает все свои переводы */
   settle(gameId: number): Promise<GameDetail>;
+  /**
+   * POST /api/games/:id/settlements/:sid/mark — ставит или снимает свою отметку на одном переводе
+   * (отправитель — «оплатил», получатель — «получил»). Закрытый перевод не меняется (409 settlement_closed).
+   */
+  toggleSettlement(gameId: number, settlementId: number): Promise<GameDetail>;
 
   // ── статистика ──
   /** GET /api/stats/me?chat_id= */
