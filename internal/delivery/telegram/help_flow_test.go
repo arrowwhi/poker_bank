@@ -40,6 +40,8 @@ type fakeBotAPI struct {
 	updates []string
 	served  bool
 	calls   []apiCall
+	// failReply — sendMessage с reply_to_message_id отвечает ошибкой (исходное сообщение удалено).
+	failReply bool
 }
 
 func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +70,10 @@ func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"ok":true,"result":[`+strings.Join(f.updates, ",")+`]}`)
 	case "sendMessage", "editMessageText":
 		f.record(method, body)
+		if _, reply := body["reply_to_message_id"]; reply && f.failReply && method == "sendMessage" {
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: message to be replied not found"}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":99,"chat":{"id":5,"type":"private"}}}`)
 	default:
 		f.record(method, body)
