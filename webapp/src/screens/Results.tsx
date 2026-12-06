@@ -107,7 +107,7 @@ export function Results({ id }: { id: number }) {
       <SectionHeader title="Переводы" right={settlements.length ? `закрыто ${closed} из ${settlements.length}` : ''} />
       {settlements.length ? (
         <div className="card flush">
-          {settlements.map((s, i) => <SettlementRow key={s.id} s={s} meId={meId} num={i + 1} action={rowAction(s)} />)}
+          {settlements.map((s) => <SettlementRow key={s.id} s={s} meId={meId} action={rowAction(s)} />)}
         </div>
       ) : <div className="hint center">Переводы не нужны — все при своих</div>}
       {!allClosed && settlements.length > 0 && (

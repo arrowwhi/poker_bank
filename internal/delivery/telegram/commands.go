@@ -900,9 +900,9 @@ func (h *Handler) handleGame(c *Context) error {
 		}
 		if len(settlements) > 0 {
 			sb.WriteString("\n💸 Переводы:\n")
-			for i, s := range settlements {
-				fmt.Fprintf(&sb, "%d. %s%s → %s%s: %d₽\n",
-					i+1, settleMark(s.IsPaid), name(s.FromTgID), settleMark(s.IsReceived), name(s.ToTgID), s.AmountRub)
+			for _, s := range settlements {
+				fmt.Fprintf(&sb, "• %s%s → %s%s: %d₽\n",
+					settleMark(s.IsPaid), name(s.FromTgID), settleMark(s.IsReceived), name(s.ToTgID), s.AmountRub)
 			}
 		}
 	}
@@ -1391,7 +1391,6 @@ func (h *Handler) buildActiveParticipantsList(ctx context.Context, playerIDs []i
 }
 
 // buildEndGameMessage формирует итоговое сообщение с планом переводов.
-// Переводы нумеруются по порядку ListByGame (по id) — те же номера на кнопках.
 // 🟢 перед именем отправителя — «оплатил», перед именем получателя — «получил».
 func (h *Handler) buildEndGameMessage(ctx context.Context, gameID int64, bankDelta int, settlements []domain.Settlement) string {
 	sb := strings.Builder{}
@@ -1406,11 +1405,11 @@ func (h *Handler) buildEndGameMessage(ctx context.Context, gameID int64, bankDel
 	}
 
 	sb.WriteString("\n💸 Переводы:\n")
-	for i, s := range settlements {
+	for _, s := range settlements {
 		from, _ := h.player.GetByID(ctx, s.FromTgID)
 		to, _ := h.player.GetByID(ctx, s.ToTgID)
-		fmt.Fprintf(&sb, "%d. %s%s → %s%s: %d₽\n",
-			i+1, settleMark(s.IsPaid), playerMention(from, s.FromTgID),
+		fmt.Fprintf(&sb, "• %s%s → %s%s: %d₽\n",
+			settleMark(s.IsPaid), playerMention(from, s.FromTgID),
 			settleMark(s.IsReceived), playerMention(to, s.ToTgID),
 			s.AmountRub)
 	}
@@ -1443,14 +1442,9 @@ func allSettled(settlements []domain.Settlement) bool {
 	return true
 }
 
-// Клавиатура под планом переводов.
-const (
-	// settleWideButtonsMax — при стольких открытых переводах и меньше у каждого своя строка
-	// с именами; больше — короткие кнопки «№N · [🟢 · ]сумма» по две в строке.
-	settleWideButtonsMax = 6
-	// settleButtonNameRunes — предел длины имени на кнопке перевода (в символах).
-	settleButtonNameRunes = 12
-)
+// settleButtonNameRunes — защитный предел длины имени на кнопке перевода (в символах):
+// имена показываются полностью, обрезается только аномально длинное, чтобы не терялась сумма.
+const settleButtonNameRunes = 28
 
 // settleMarkup возвращает клавиатуру под планом переводов, сверху вниз: по кнопке на
 // каждый незакрытый перевод (settle:<game_id>:<settlement_id>), общую кнопку «все мои»
@@ -1468,42 +1462,19 @@ func (h *Handler) settleMarkup(ctx context.Context, gameID int64, settlements []
 	return h.withAppButton(m, btnAppResults, gameStartParam(gameID))
 }
 
-// settlementButtons — строки кнопок незакрытых переводов. Номер на кнопке — номер
-// перевода в тексте плана. Переводы без id (план не перечитан из базы) кнопок не получают.
+// settlementButtons — по строке с кнопкой на каждый незакрытый перевод: «отправитель →
+// получатель · сумма», 🟢 перед отметившейся стороной (как в тексте плана). Переводы без id
+// (план не перечитан из базы) кнопок не получают.
 func (h *Handler) settlementButtons(ctx context.Context, gameID int64, settlements []domain.Settlement) [][]Button {
-	type item struct {
-		num int
-		s   domain.Settlement
-	}
-	var open []item
-	for i, s := range settlements {
-		if s.ID != 0 && !s.Closed() {
-			open = append(open, item{num: i + 1, s: s})
-		}
-	}
-
 	var rows [][]Button
-	if len(open) <= settleWideButtonsMax {
-		for _, it := range open {
-			text := fmt.Sprintf("№%d · %s%s → %s%s · %d₽", it.num,
-				settleMark(it.s.IsPaid), h.buttonName(ctx, it.s.FromTgID),
-				settleMark(it.s.IsReceived), h.buttonName(ctx, it.s.ToTgID), it.s.AmountRub)
-			rows = append(rows, []Button{settleButton(gameID, it.s.ID, text)})
+	for _, s := range settlements {
+		if s.ID == 0 || s.Closed() {
+			continue
 		}
-		return rows
-	}
-	for i, it := range open {
-		// Коротко: номер, 🟢 — если одна из сторон уже отметилась, сумма.
-		mark := ""
-		if it.s.IsPaid || it.s.IsReceived {
-			mark = "🟢 · "
-		}
-		b := settleButton(gameID, it.s.ID, fmt.Sprintf("№%d · %s%d₽", it.num, mark, it.s.AmountRub))
-		if i%2 == 0 {
-			rows = append(rows, []Button{b})
-		} else {
-			rows[len(rows)-1] = append(rows[len(rows)-1], b)
-		}
+		text := fmt.Sprintf("%s%s → %s%s · %d₽",
+			settleMark(s.IsPaid), h.buttonName(ctx, s.FromTgID),
+			settleMark(s.IsReceived), h.buttonName(ctx, s.ToTgID), s.AmountRub)
+		rows = append(rows, []Button{settleButton(gameID, s.ID, text)})
 	}
 	return rows
 }
@@ -1513,7 +1484,7 @@ func settleButton(gameID, settlementID int64, text string) Button {
 }
 
 // buttonName — имя игрока для подписи кнопки (обычный текст, не HTML): @username,
-// иначе имя из профиля, укороченное до settleButtonNameRunes символов.
+// иначе имя из профиля; длиннее settleButtonNameRunes символов — с многоточием.
 func (h *Handler) buttonName(ctx context.Context, tgID int64) string {
 	name := fmt.Sprintf("id%d", tgID)
 	if p, err := h.player.GetByID(ctx, tgID); err == nil && p != nil {
