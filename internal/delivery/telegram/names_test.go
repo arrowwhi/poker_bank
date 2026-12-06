@@ -2,12 +2,14 @@ package telegram
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	tg "github.com/arrowwhi/infrastructure/telegram"
 
 	"poker_bank/internal/domain"
+	"poker_bank/internal/pkg/tgforum"
 	"poker_bank/internal/service"
 )
 
@@ -34,31 +36,6 @@ func TestPlayerMention(t *testing.T) {
 			}
 			if got := playerMention(tt.p, fallback); got != tt.want {
 				t.Errorf("playerMention = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPlayerLabelHasNoMarkup(t *testing.T) {
-	tests := []struct {
-		name string
-		p    *domain.Player
-		want string
-	}{
-		{"username", &domain.Player{TelegramUserID: 7, Username: "petya"}, "@petya"},
-		{"без username", &domain.Player{TelegramUserID: 42, DisplayName: " Евгений Иванов "}, "Евгений Иванов"},
-		{"спецсимволы не экранируются", &domain.Player{TelegramUserID: 42, DisplayName: "Tom & <Jerry>"}, "Tom & <Jerry>"},
-		{"пустое имя", &domain.Player{TelegramUserID: 42, DisplayName: " "}, "id42"},
-		{"nil", nil, "id42"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := playerLabel(tt.p, 42)
-			if got != tt.want {
-				t.Errorf("playerLabel = %q, want %q", got, tt.want)
-			}
-			if strings.Contains(got, "<a ") || strings.Contains(got, "tg://") {
-				t.Errorf("в текстовом варианте разметка: %q", got)
 			}
 		})
 	}
@@ -112,7 +89,50 @@ func TestEndGameMessageMentions(t *testing.T) {
 		t.Errorf("после отметки:\n%s\nнет строки %q", got, want)
 	}
 
-	if got := h.PlayerName(context.Background(), 1); got != "Евгений & Ко" {
-		t.Errorf("PlayerName = %q, want текст без разметки", got)
+	if got, want := h.PlayerName(context.Background(), 1), `<a href="tg://user?id=1">Евгений &amp; Ко</a>`; got != want {
+		t.Errorf("PlayerName = %q, want %q", got, want)
+	}
+}
+
+type noTopics struct{}
+
+func (noTopics) Get(context.Context, int64) (*domain.ChatTopic, error) { return nil, nil }
+func (noTopics) Set(context.Context, int64, int64, int64) error        { return nil }
+func (noTopics) Delete(context.Context, int64) error                   { return nil }
+
+// Объявление из Mini App (Notifier.Announce + PlayerName) уходит в Telegram как HTML
+// с неповреждённой ссылкой на профиль.
+func TestAnnounceKeepsMention(t *testing.T) {
+	api := &fakeBotAPI{}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+
+	cfg := tg.DefaultConfig("123:TEST")
+	cfg.API.BaseURL = srv.URL
+	cfg.Mode = "polling"
+	cfg.SetCommands = false
+	bot, err := tg.New(cfg)
+	if err != nil {
+		t.Fatalf("new bot: %v", err)
+	}
+
+	players := mapPlayers{1: {TelegramUserID: 1, DisplayName: "Евгений"}}
+	h := NewHandler(tgforum.NewTracker(), nil, service.NewPlayerService(players), nil, nil, noTopics{})
+	h.Register(bot)
+
+	ctx := context.Background()
+	h.Announce(ctx, -100, "🎩 Роль дилера передана "+h.PlayerName(ctx, 1)+".")
+
+	sent := api.byMethod("sendMessage")
+	if len(sent) != 1 {
+		t.Fatalf("sendMessage: %+v", api.calls)
+	}
+	body := sent[0].body
+	text, _ := body["text"].(string)
+	if want := `🎩 Роль дилера передана <a href="tg://user?id=1">Евгений</a>.`; text != want || body["parse_mode"] != "HTML" {
+		t.Errorf("объявление: %v, want text %q", body, want)
+	}
+	if strings.Contains(text, "&lt;a") {
+		t.Errorf("ссылка экранирована: %q", text)
 	}
 }

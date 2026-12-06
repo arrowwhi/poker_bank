@@ -25,13 +25,16 @@ type Notifier interface {
 	RequestApplied(ctx context.Context, g *domain.Game, pa *domain.PendingAction)
 	RequestResolved(ctx context.Context, pa *domain.PendingAction)
 	RequestsClosed(ctx context.Context, actions []domain.PendingAction)
+	// Announce пишет сообщение в чат игры. text — HTML (parse_mode=HTML): вызывающий сам
+	// экранирует произвольные данные (html.EscapeString), имена берутся из PlayerName.
 	Announce(ctx context.Context, chatID int64, text string)
 	GameCreated(ctx context.Context, g *domain.Game)
 	GameFinished(ctx context.Context, g *domain.Game, res *service.EndResult)
 	SettlementsChanged(ctx context.Context, g *domain.Game)
 	// IsChatMember проверяет членство через Telegram (getChatMember).
 	IsChatMember(ctx context.Context, chatID, userID int64) (bool, error)
-	// PlayerName — @username или имя обычным текстом (Announce сам экранирует текст под HTML).
+	// PlayerName — готовый HTML-фрагмент для текста сообщения в чате: @username или ссылка
+	// tg://user?id=… на профиль. Только для Announce — в JSON-ответы API класть нельзя.
 	PlayerName(ctx context.Context, tgID int64) string
 }
 

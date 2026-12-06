@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"html"
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/logger"
@@ -110,14 +109,9 @@ func (h *Handler) resolvedText(ctx context.Context, pa *domain.PendingAction) st
 	return text
 }
 
-// Announce пишет в чат игры короткое сообщение о действии из Mini App. text — обычный
-// текст (имена в нём — из PlayerName), поэтому он экранируется перед отправкой в HTML.
+// Announce пишет в чат игры короткое сообщение. text — HTML: имена — из PlayerName/name,
+// произвольные данные вызывающий экранирует сам.
 func (h *Handler) Announce(ctx context.Context, chatID int64, text string) {
-	h.announceHTML(ctx, chatID, html.EscapeString(text))
-}
-
-// announceHTML пишет в чат игры короткое сообщение с HTML-разметкой.
-func (h *Handler) announceHTML(ctx context.Context, chatID int64, text string) {
 	if _, err := h.sendToChat(ctx, chatID, text, nil); err != nil {
 		logger.Warn(ctx).Err(err).Int64("chat_id", chatID).Msg("announce")
 	}
@@ -127,7 +121,7 @@ func (h *Handler) announceHTML(ctx context.Context, chatID int64, text string) {
 func (h *Handler) GameFinished(ctx context.Context, g *domain.Game, res *service.EndResult) {
 	h.RequestsClosed(ctx, res.CancelledPending)
 	if res.Cancelled {
-		h.announceHTML(ctx, g.ChatID, emptyGameCancelledText(g.ID))
+		h.Announce(ctx, g.ChatID, emptyGameCancelledText(g.ID))
 		return
 	}
 	m, err := h.sendToChat(ctx, g.ChatID, h.buildEndGameMessage(ctx, g.ID, res.BankRub, res.Settlements), h.settleMarkup(g.ID, res.Settlements))
@@ -160,7 +154,7 @@ func (h *Handler) SettlementsChanged(ctx context.Context, g *domain.Game) {
 
 // RequestApplied сообщает о действии, записанном без подтверждения (дилер сам себе).
 func (h *Handler) RequestApplied(ctx context.Context, g *domain.Game, pa *domain.PendingAction) {
-	h.announceHTML(ctx, g.ChatID, h.appliedText(ctx, g, pa))
+	h.Announce(ctx, g.ChatID, h.appliedText(ctx, g, pa))
 }
 
 // GameCreated публикует в группе сводку игры, начатой из Mini App.
@@ -188,11 +182,8 @@ func (h *Handler) gameStartedMarkup(g *domain.Game) *Markup {
 	return h.withAppButton(nil, btnOpenTable, chatStartParam(g.ChatID))
 }
 
-// PlayerName — @username или имя игрока обычным текстом, без разметки.
-func (h *Handler) PlayerName(ctx context.Context, tgID int64) string {
-	p, _ := h.player.GetByID(ctx, tgID)
-	return playerLabel(p, tgID)
-}
+// PlayerName — упоминание игрока для HTML-текста в чате (@username или ссылка на профиль).
+func (h *Handler) PlayerName(ctx context.Context, tgID int64) string { return h.name(ctx, tgID) }
 
 // memberCacheTTL — сколько помнить ответ getChatMember.
 const memberCacheTTL = 5 * time.Minute

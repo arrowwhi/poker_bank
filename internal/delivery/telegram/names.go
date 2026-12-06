@@ -10,24 +10,10 @@ import (
 	"poker_bank/internal/domain"
 )
 
-// Имена игроков. Сообщения бота в чат уходят с parse_mode=HTML, поэтому для них —
+// Имена игроков. Сообщения бота в чат уходят с parse_mode=HTML, поэтому имя —
 // playerMention: @username или, если его нет, ссылка tg://user?id=… на профиль
-// (иначе игрока без username не отличить от тёзки). Для всплывающих ответов кнопок
-// и всего, где разметки нет, — playerLabel: то же без тегов.
-
-// playerLabel — @username, полное имя или id<N> обычным текстом.
-func playerLabel(p *domain.Player, fallbackID int64) string {
-	if p == nil {
-		return fmt.Sprintf("id%d", fallbackID)
-	}
-	if p.Username != "" {
-		return "@" + p.Username
-	}
-	if name := strings.TrimSpace(p.DisplayName); name != "" {
-		return name
-	}
-	return fmt.Sprintf("id%d", playerID(p, fallbackID))
-}
+// (иначе игрока без username не отличить от тёзки). Во всплывающие ответы кнопок
+// (Respond) и в JSON API эти строки не попадают.
 
 // playerMention — @username или HTML-ссылка на профиль с экранированным именем.
 // Неизвестный игрок (nil) — просто id<N>.
