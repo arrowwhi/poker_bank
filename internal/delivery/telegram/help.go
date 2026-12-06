@@ -3,12 +3,9 @@ package telegram
 import (
 	"context"
 	"fmt"
-	"html"
 	"strings"
 
 	tg "github.com/arrowwhi/infrastructure/telegram"
-
-	"poker_bank/internal/pkg/tgforum"
 )
 
 // Справка: короткое сообщение и разделы на инлайн-кнопках. Нажатие правит то же
@@ -164,12 +161,12 @@ func (h *Handler) helpGameLine(ctx context.Context, chatID int64) string {
 	if err != nil || game == nil {
 		return "⚪️ Игры сейчас нет — начните с /newgame"
 	}
-	return fmt.Sprintf("🟢 Идёт игра #%d, дилер %s", game.ID, html.EscapeString(h.name(ctx, game.DealerTgID)))
+	return fmt.Sprintf("🟢 Идёт игра #%d, дилер %s", game.ID, h.name(ctx, game.DealerTgID))
 }
 
 func (h *Handler) handleHelp(c *Context) error {
 	chatID := c.Chat().ID
-	return c.replyHTML(h.helpText(context.Background(), helpMain, chatID), h.helpMarkup(helpMain, chatID))
+	return c.Reply(h.helpText(context.Background(), helpMain, chatID), h.helpMarkup(helpMain, chatID))
 }
 
 // handleHelpCallback переключает раздел справки, правя сообщение с кнопками.
@@ -183,7 +180,7 @@ func (h *Handler) handleHelpCallback(c *Context, parts []string) error {
 	if findHelpSection(key) == nil {
 		key = helpMain
 	}
-	if err := c.Context.Edit(h.helpText(context.Background(), key, chat.ID), h.helpMarkup(key, chat.ID), tg.ParseModeHTML); err != nil {
+	if err := c.Edit(h.helpText(context.Background(), key, chat.ID), h.helpMarkup(key, chat.ID)); err != nil {
 		return err
 	}
 	return c.Respond()
@@ -203,7 +200,7 @@ func (h *Handler) handleStart(c *Context) error {
 	}
 
 	sb := strings.Builder{}
-	fmt.Fprintf(&sb, "👋 Привет, %s!\n\n", html.EscapeString(playerName(c.Sender(), c.Sender().ID)))
+	fmt.Fprintf(&sb, "👋 Привет, %s!\n\n", userMention(c.Sender(), c.Sender().ID))
 	sb.WriteString("Я Банкир 🃏 — веду банк домашнего покера: записываю buy-in, rebuy и cash-out, " +
 		"а в конце считаю, кто кому сколько переводит.\n\n")
 	sb.WriteString("<b>Как начать</b>\n")
@@ -215,7 +212,7 @@ func (h *Handler) handleStart(c *Context) error {
 	markup = &Markup{InlineKeyboard: append(markupRows(markup), []Button{
 		{Text: "📖 Команды", CallbackData: helpData(helpMain)},
 	})}
-	return c.replyHTML(sb.String(), markup)
+	return c.Reply(sb.String(), markup)
 }
 
 func markupRows(m *Markup) [][]Button {
@@ -223,17 +220,4 @@ func markupRows(m *Markup) [][]Button {
 		return nil
 	}
 	return m.InlineKeyboard
-}
-
-// replyHTML отвечает на текущее сообщение текстом с HTML-разметкой.
-func (c *Context) replyHTML(text string, markup *Markup) error {
-	req := c.request(text, []*Markup{markup})
-	req.ParseMode = tg.ParseModeHTML
-	if m := c.Update.Message; m != nil {
-		req.ReplyToMessageID = m.MessageID
-	}
-
-	_, err := tgforum.Send(c, c.API(), req)
-
-	return err
 }

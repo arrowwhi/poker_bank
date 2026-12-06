@@ -31,7 +31,7 @@ type Notifier interface {
 	SettlementsChanged(ctx context.Context, g *domain.Game)
 	// IsChatMember проверяет членство через Telegram (getChatMember).
 	IsChatMember(ctx context.Context, chatID, userID int64) (bool, error)
-	// PlayerName — @username или имя для текстов в чате.
+	// PlayerName — @username или имя обычным текстом (Announce сам экранирует текст под HTML).
 	PlayerName(ctx context.Context, tgID int64) string
 }
 

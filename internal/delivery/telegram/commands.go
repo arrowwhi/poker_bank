@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/logger"
-	tg "github.com/arrowwhi/infrastructure/telegram"
 
 	"poker_bank/internal/domain"
 	"poker_bank/internal/service"
@@ -98,7 +98,7 @@ func (h *Handler) createGame(c *Context, ctx context.Context, chatID, dealerID i
 	}
 
 	g.ID = id
-	return c.Reply(h.gameStartedText(g, playerName(c.Sender(), dealerID)), h.gameStartedMarkup(g))
+	return c.Reply(h.gameStartedText(g, userMention(c.Sender(), dealerID)), h.gameStartedMarkup(g))
 }
 
 // handleText обрабатывает текстовые сообщения для FSM-состояний (пошаговый /newgame).
@@ -312,17 +312,17 @@ func (h *Handler) handleTransferDealer(c *Context) error {
 	username := strings.TrimPrefix(args[0], "@")
 	target, err := h.player.GetByUsername(ctx, username)
 	if err != nil {
-		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", username))
+		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", html.EscapeString(username)))
 	}
 
 	p, err := h.game.GetParticipant(ctx, game.ID, target.TelegramUserID)
 	if err != nil || !p.IsActive {
-		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", formatPlayerByID(target, target.TelegramUserID)))
+		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", playerMention(target, target.TelegramUserID)))
 	}
 
 	switch err := h.game.DealerTransfer(ctx, game, c.Sender().ID, target.TelegramUserID); {
 	case errors.Is(err, service.ErrNotInGame):
-		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", formatPlayerByID(target, target.TelegramUserID)))
+		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", playerMention(target, target.TelegramUserID)))
 	case errors.Is(err, service.ErrNotDealer), errors.Is(err, service.ErrGameNotActive):
 		return c.Reply("❌ Передать роль может только дилер активной игры.")
 	case err != nil:
@@ -331,7 +331,7 @@ func (h *Handler) handleTransferDealer(c *Context) error {
 
 	return c.Reply(fmt.Sprintf(
 		"🎩 Роль дилера передана %s.",
-		formatPlayerByID(target, target.TelegramUserID),
+		playerMention(target, target.TelegramUserID),
 	))
 }
 
@@ -419,13 +419,13 @@ func (h *Handler) handleDealerJoin(c *Context) error {
 	if err != nil {
 		return c.Reply(fmt.Sprintf(
 			"❌ Игрок @%s не найден в базе. Попроси его написать /join самостоятельно.",
-			username,
+			html.EscapeString(username),
 		))
 	}
 
 	p, _ := h.game.GetParticipant(ctx, game.ID, target.TelegramUserID)
 	if p != nil && p.IsActive {
-		return c.Reply(fmt.Sprintf("❌ %s уже в игре.", formatPlayerByID(target, target.TelegramUserID)))
+		return c.Reply(fmt.Sprintf("❌ %s уже в игре.", playerMention(target, target.TelegramUserID)))
 	}
 
 	markup := &Markup{InlineKeyboard: [][]Button{{
@@ -435,7 +435,7 @@ func (h *Handler) handleDealerJoin(c *Context) error {
 	}
 	return c.Reply(fmt.Sprintf(
 		"Добавить %s в игру? (buy-in: %d₽ → %d фишек)",
-		formatPlayerByID(target, target.TelegramUserID), game.BuyInRub, game.BuyInChips,
+		playerMention(target, target.TelegramUserID), game.BuyInRub, game.BuyInChips,
 	), markup)
 }
 
@@ -460,12 +460,12 @@ func (h *Handler) handleDealerRebuy(c *Context) error {
 	username := strings.TrimPrefix(args[0], "@")
 	target, err := h.player.GetByUsername(ctx, username)
 	if err != nil {
-		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", username))
+		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", html.EscapeString(username)))
 	}
 
 	p, err := h.game.GetParticipant(ctx, game.ID, target.TelegramUserID)
 	if err != nil || !p.IsActive {
-		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", formatPlayerByID(target, target.TelegramUserID)))
+		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", playerMention(target, target.TelegramUserID)))
 	}
 
 	markup := &Markup{InlineKeyboard: [][]Button{{
@@ -475,7 +475,7 @@ func (h *Handler) handleDealerRebuy(c *Context) error {
 	}
 	return c.Reply(fmt.Sprintf(
 		"Rebuy для %s? (%d₽ → %d фишек)",
-		formatPlayerByID(target, target.TelegramUserID), game.RebuyRub, game.RebuyChips,
+		playerMention(target, target.TelegramUserID), game.RebuyRub, game.RebuyChips,
 	), markup)
 }
 
@@ -484,7 +484,7 @@ func (h *Handler) handleDealerRebuy(c *Context) error {
 func (h *Handler) handleCashOut(c *Context) error {
 	args := c.Args()
 	if len(args) != 1 {
-		return c.Reply("Использование: /cashout <chips>")
+		return c.Reply("Использование: /cashout &lt;chips&gt;")
 	}
 	chips, err := parseNonNegativeInt(args[0])
 	if err != nil {
@@ -508,7 +508,7 @@ func (h *Handler) handleDealerCashOut(c *Context) error {
 
 	args := c.Args()
 	if len(args) != 2 {
-		return c.Reply("Использование: /dealer_cashout @username <chips>")
+		return c.Reply("Использование: /dealer_cashout @username &lt;chips&gt;")
 	}
 
 	username := strings.TrimPrefix(args[0], "@")
@@ -519,12 +519,12 @@ func (h *Handler) handleDealerCashOut(c *Context) error {
 
 	target, err := h.player.GetByUsername(ctx, username)
 	if err != nil {
-		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", username))
+		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден в базе.", html.EscapeString(username)))
 	}
 
 	p, err := h.game.GetParticipant(ctx, game.ID, target.TelegramUserID)
 	if err != nil || !p.IsActive {
-		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", formatPlayerByID(target, target.TelegramUserID)))
+		return c.Reply(fmt.Sprintf("❌ %s не является активным участником игры.", playerMention(target, target.TelegramUserID)))
 	}
 
 	amountRub, ok := game.ChipsToRub(chips)
@@ -542,7 +542,7 @@ func (h *Handler) handleDealerCashOut(c *Context) error {
 	}
 	return c.Reply(fmt.Sprintf(
 		"💸 Cashout для %s: %d фишек = %d₽?",
-		formatPlayerByID(target, target.TelegramUserID), chips, amountRub,
+		playerMention(target, target.TelegramUserID), chips, amountRub,
 	), markup)
 }
 
@@ -582,7 +582,7 @@ func (h *Handler) handleUndo(c *Context) error {
 	for _, e := range voided {
 		player, _ := h.player.GetByID(ctx, e.PlayerTgID)
 		fmt.Fprintf(&sb, "• %s — %s %d₽\n",
-			formatPlayerByID(player, e.PlayerTgID), e.Type, e.AmountRub)
+			playerMention(player, e.PlayerTgID), e.Type, e.AmountRub)
 	}
 	return c.Reply(sb.String())
 }
@@ -652,7 +652,7 @@ func (h *Handler) handleStatus(c *Context) error {
 	dealer, _ := h.player.GetByID(ctx, game.DealerTgID)
 
 	sb := strings.Builder{}
-	fmt.Fprintf(&sb, "🎰 Игра #%d · дилер %s\n", game.ID, formatPlayerByID(dealer, game.DealerTgID))
+	fmt.Fprintf(&sb, "🎰 Игра #%d · дилер %s\n", game.ID, playerMention(dealer, game.DealerTgID))
 	fmt.Fprintf(&sb, "💰 Банк: %d₽\n", bank)
 	fmt.Fprintf(&sb, "⚖️ %s₽/фишка · buy-in %d₽ · rebuy %d₽\n",
 		formatRate(game.BuyInRub, game.BuyInChips), game.BuyInRub, game.RebuyRub)
@@ -670,7 +670,7 @@ func (h *Handler) handleStatus(c *Context) error {
 		player, _ := h.player.GetByID(ctx, tgID)
 		a := aggByPlayer[tgID]
 		if a == nil {
-			return fmt.Sprintf("• %s: нет данных\n", formatPlayerByID(player, tgID))
+			return fmt.Sprintf("• %s: нет данных\n", playerMention(player, tgID))
 		}
 		detail := "1 buy-in"
 		if a.buyIns != 1 {
@@ -680,7 +680,7 @@ func (h *Handler) handleStatus(c *Context) error {
 			detail += fmt.Sprintf(" + %d rebuy", a.rebuys)
 		}
 		return fmt.Sprintf("• %s: %s → %+d₽\n",
-			formatPlayerByID(player, tgID), detail, a.net)
+			playerMention(player, tgID), detail, a.net)
 	}
 
 	if len(active) > 0 {
@@ -702,7 +702,7 @@ func (h *Handler) handleStatus(c *Context) error {
 		for _, pa := range pendingList {
 			player, _ := h.player.GetByID(ctx, pa.TargetTgID)
 			fmt.Fprintf(&sb, "• %s — %s\n",
-				formatPlayerByID(player, pa.TargetTgID), pa.ActionType)
+				playerMention(player, pa.TargetTgID), pa.ActionType)
 		}
 	}
 
@@ -822,11 +822,11 @@ func (h *Handler) handleHistory(c *Context) error {
 		}
 		if winner != nil {
 			wp, _ := h.player.GetByID(ctx, winner.PlayerTgID)
-			fmt.Fprintf(&sb, "🏆 %s %+d₽", formatPlayerByID(wp, winner.PlayerTgID), winner.NetRub)
+			fmt.Fprintf(&sb, "🏆 %s %+d₽", playerMention(wp, winner.PlayerTgID), winner.NetRub)
 		}
 		if loser != nil && loser.PlayerTgID != winner.PlayerTgID {
 			lp, _ := h.player.GetByID(ctx, loser.PlayerTgID)
-			fmt.Fprintf(&sb, " | 💸 %s %+d₽", formatPlayerByID(lp, loser.PlayerTgID), loser.NetRub)
+			fmt.Fprintf(&sb, " | 💸 %s %+d₽", playerMention(lp, loser.PlayerTgID), loser.NetRub)
 		}
 		sb.WriteByte('\n')
 	}
@@ -844,7 +844,7 @@ func (h *Handler) handleGame(c *Context) error {
 
 	args := c.Args()
 	if len(args) != 1 {
-		return c.Reply("Использование: /game <id>  (номер игры есть в /history)")
+		return c.Reply("Использование: /game &lt;id&gt;  (номер игры есть в /history)")
 	}
 	id, err := strconv.ParseInt(strings.TrimPrefix(args[0], "#"), 10, 64)
 	if err != nil || id <= 0 {
@@ -862,7 +862,7 @@ func (h *Handler) handleGame(c *Context) error {
 
 	name := func(tgID int64) string {
 		p, _ := h.player.GetByID(ctx, tgID)
-		return formatPlayerByID(p, tgID)
+		return playerMention(p, tgID)
 	}
 
 	sb := strings.Builder{}
@@ -961,7 +961,7 @@ func (h *Handler) statsLeaderboard(c *Context, ctx context.Context, chatID int64
 	sb.WriteString("📊 Топ игроков:\n")
 	for i, s := range stats {
 		player, _ := h.player.GetByID(ctx, s.PlayerTgID)
-		name := formatPlayerByID(player, s.PlayerTgID)
+		name := playerMention(player, s.PlayerTgID)
 		winRate := 0
 		if s.GameCount > 0 {
 			winRate = s.WinsCount * 100 / s.GameCount
@@ -975,7 +975,7 @@ func (h *Handler) statsLeaderboard(c *Context, ctx context.Context, chatID int64
 func (h *Handler) statsPlayer(c *Context, ctx context.Context, chatID int64, username string) error {
 	player, err := h.player.GetByUsername(ctx, username)
 	if err != nil {
-		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден.", username))
+		return c.Reply(fmt.Sprintf("❌ Игрок @%s не найден.", html.EscapeString(username)))
 	}
 
 	results, err := h.game.GetPlayerStats(ctx, player.TelegramUserID, chatID)
@@ -984,7 +984,7 @@ func (h *Handler) statsPlayer(c *Context, ctx context.Context, chatID int64, use
 		return c.Reply("Ошибка при получении статистики.")
 	}
 	if len(results) == 0 {
-		return c.Reply(fmt.Sprintf("У @%s нет завершённых игр в этом чате.", username))
+		return c.Reply(fmt.Sprintf("У @%s нет завершённых игр в этом чате.", html.EscapeString(username)))
 	}
 
 	var totalNet, wins int
@@ -998,7 +998,7 @@ func (h *Handler) statsPlayer(c *Context, ctx context.Context, chatID int64, use
 	avg := totalNet / games
 	winRate := wins * 100 / games
 
-	name := formatPlayerByID(player, player.TelegramUserID)
+	name := playerMention(player, player.TelegramUserID)
 	return c.Reply(fmt.Sprintf(
 		"📊 Статистика %s:\n• Игр: %d\n• Суммарно: %+d₽\n• Среднее: %+d₽/игру\n• Win-rate: %d%%",
 		name, games, totalNet, avg, winRate,
@@ -1077,7 +1077,7 @@ func (h *Handler) handleDealerJoinCallback(c *Context, parts []string) error {
 		return h.game.DealerBuyIn(ctx, game, c.Sender().ID, targetID)
 	}, func(game *domain.Game, target *domain.Player, targetID int64) string {
 		return fmt.Sprintf("✅ %s добавлен (buy-in: %d₽ → %d фишек).",
-			formatPlayerByID(target, targetID), game.BuyInRub, game.BuyInChips)
+			playerMention(target, targetID), game.BuyInRub, game.BuyInChips)
 	})
 }
 
@@ -1088,7 +1088,7 @@ func (h *Handler) handleDealerRebuyCallback(c *Context, parts []string) error {
 		return h.game.DealerRebuy(ctx, game, c.Sender().ID, targetID)
 	}, func(game *domain.Game, target *domain.Player, targetID int64) string {
 		return fmt.Sprintf("✅ %s rebuy (%d₽ → %d фишек).",
-			formatPlayerByID(target, targetID), game.RebuyRub, game.RebuyChips)
+			playerMention(target, targetID), game.RebuyRub, game.RebuyChips)
 	})
 }
 
@@ -1238,7 +1238,7 @@ func (h *Handler) handleDealerCashOutCallback(c *Context, parts []string) error 
 	amountRub, _ := game.ChipsToRub(chips)
 	target, _ := h.player.GetByID(ctx, targetID)
 	_ = c.Edit(fmt.Sprintf("💸 %s вышел: %d фишек = %d₽.",
-		formatPlayerByID(target, targetID), chips, amountRub))
+		playerMention(target, targetID), chips, amountRub))
 	return c.Respond()
 }
 
@@ -1355,7 +1355,7 @@ func (h *Handler) buildActiveParticipantsList(ctx context.Context, playerIDs []i
 	for _, id := range playerIDs {
 		player, _ := h.player.GetByID(ctx, id)
 		sb.WriteString("• ")
-		sb.WriteString(formatPlayerByID(player, id))
+		sb.WriteString(playerMention(player, id))
 		sb.WriteByte('\n')
 	}
 	return sb.String()
@@ -1380,8 +1380,8 @@ func (h *Handler) buildEndGameMessage(ctx context.Context, gameID int64, bankDel
 		from, _ := h.player.GetByID(ctx, s.FromTgID)
 		to, _ := h.player.GetByID(ctx, s.ToTgID)
 		fmt.Fprintf(&sb, "• %s%s → %s%s: %d₽\n",
-			settleMark(s.IsPaid), formatPlayerByID(from, s.FromTgID),
-			settleMark(s.IsReceived), formatPlayerByID(to, s.ToTgID),
+			settleMark(s.IsPaid), playerMention(from, s.FromTgID),
+			settleMark(s.IsReceived), playerMention(to, s.ToTgID),
 			s.AmountRub)
 	}
 	switch {
@@ -1422,27 +1422,7 @@ func (h *Handler) settleMarkup(gameID int64, settlements []domain.Settlement) *M
 	return h.withAppButton(m, btnAppResults, gameStartParam(gameID))
 }
 
-// --- форматирование ---
-
-func playerName(u *tg.User, fallbackID int64) string {
-	if u == nil {
-		return fmt.Sprintf("id%d", fallbackID)
-	}
-	if u.Username != "" {
-		return "@" + u.Username
-	}
-	return u.FirstName
-}
-
-func formatPlayerByID(p *domain.Player, fallbackID int64) string {
-	if p == nil {
-		return fmt.Sprintf("id%d", fallbackID)
-	}
-	if p.Username != "" {
-		return "@" + p.Username
-	}
-	return p.DisplayName
-}
+// --- форматирование (имена игроков — names.go) ---
 
 // formatRate возвращает курс в виде строки: целый если без дроби, иначе с двумя знаками.
 func formatRate(rub, chips int) string {

@@ -82,6 +82,7 @@ func (h *Handler) maybeSendTopicHint(ctx context.Context, chatID int64, threadID
 	_, err := tgforum.Send(ctx, h.api, tgforum.SendRequest{
 		ChatID:           chatID,
 		Text:             "🃏 Я работаю только в выделенном топике этого чата. Пишите команды банкира туда.",
+		ParseMode:        tg.ParseModeHTML,
 		MessageThreadID:  threadID,
 		ReplyToMessageID: messageID,
 	})

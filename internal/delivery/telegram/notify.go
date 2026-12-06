@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/logger"
@@ -28,27 +29,31 @@ func (h *Handler) threadFor(ctx context.Context, chatID int64) int {
 	return int(b.TopicID)
 }
 
-// sendToChat отправляет сообщение в чат игры (в привязанный топик).
+// sendToChat отправляет HTML-сообщение в чат игры (в привязанный топик).
 func (h *Handler) sendToChat(ctx context.Context, chatID int64, text string, markup *Markup) (tg.Message, error) {
-	req := tgforum.SendRequest{ChatID: chatID, Text: text, MessageThreadID: h.threadFor(ctx, chatID)}
+	req := tgforum.SendRequest{
+		ChatID: chatID, Text: text, ParseMode: tg.ParseModeHTML, MessageThreadID: h.threadFor(ctx, chatID),
+	}
 	if markup != nil {
 		req.ReplyMarkup = markup
 	}
 	return tgforum.Send(ctx, h.api, req)
 }
 
+// editInChat правит сообщение в чате игры; text — HTML, как при отправке.
 func (h *Handler) editInChat(ctx context.Context, chatID int64, messageID int64, text string, markup *Markup) {
 	err := h.api.EditMessageText(ctx, tg.EditMessageTextRequest{
-		ChatID: chatID, MessageID: int(messageID), Text: text, ReplyMarkup: markup,
+		ChatID: chatID, MessageID: int(messageID), Text: text, ParseMode: tg.ParseModeHTML, ReplyMarkup: markup,
 	})
 	if err != nil && !tg.IsMessageNotModified(err) {
 		logger.Warn(ctx).Err(err).Int64("chat_id", chatID).Int64("message_id", messageID).Msg("edit chat message")
 	}
 }
 
+// name — имя игрока для HTML-текста в чате (@username или ссылка на профиль).
 func (h *Handler) name(ctx context.Context, tgID int64) string {
 	p, _ := h.player.GetByID(ctx, tgID)
-	return formatPlayerByID(p, tgID)
+	return playerMention(p, tgID)
 }
 
 // requestText — текст сообщения с запросом, ожидающим решения дилера.
@@ -105,8 +110,14 @@ func (h *Handler) resolvedText(ctx context.Context, pa *domain.PendingAction) st
 	return text
 }
 
-// Announce пишет в чат игры короткое сообщение о действии из Mini App.
+// Announce пишет в чат игры короткое сообщение о действии из Mini App. text — обычный
+// текст (имена в нём — из PlayerName), поэтому он экранируется перед отправкой в HTML.
 func (h *Handler) Announce(ctx context.Context, chatID int64, text string) {
+	h.announceHTML(ctx, chatID, html.EscapeString(text))
+}
+
+// announceHTML пишет в чат игры короткое сообщение с HTML-разметкой.
+func (h *Handler) announceHTML(ctx context.Context, chatID int64, text string) {
 	if _, err := h.sendToChat(ctx, chatID, text, nil); err != nil {
 		logger.Warn(ctx).Err(err).Int64("chat_id", chatID).Msg("announce")
 	}
@@ -116,7 +127,7 @@ func (h *Handler) Announce(ctx context.Context, chatID int64, text string) {
 func (h *Handler) GameFinished(ctx context.Context, g *domain.Game, res *service.EndResult) {
 	h.RequestsClosed(ctx, res.CancelledPending)
 	if res.Cancelled {
-		h.Announce(ctx, g.ChatID, emptyGameCancelledText(g.ID))
+		h.announceHTML(ctx, g.ChatID, emptyGameCancelledText(g.ID))
 		return
 	}
 	m, err := h.sendToChat(ctx, g.ChatID, h.buildEndGameMessage(ctx, g.ID, res.BankRub, res.Settlements), h.settleMarkup(g.ID, res.Settlements))
@@ -149,7 +160,7 @@ func (h *Handler) SettlementsChanged(ctx context.Context, g *domain.Game) {
 
 // RequestApplied сообщает о действии, записанном без подтверждения (дилер сам себе).
 func (h *Handler) RequestApplied(ctx context.Context, g *domain.Game, pa *domain.PendingAction) {
-	h.Announce(ctx, g.ChatID, h.appliedText(ctx, g, pa))
+	h.announceHTML(ctx, g.ChatID, h.appliedText(ctx, g, pa))
 }
 
 // GameCreated публикует в группе сводку игры, начатой из Mini App.
@@ -177,8 +188,11 @@ func (h *Handler) gameStartedMarkup(g *domain.Game) *Markup {
 	return h.withAppButton(nil, btnOpenTable, chatStartParam(g.ChatID))
 }
 
-// PlayerName — @username или имя игрока.
-func (h *Handler) PlayerName(ctx context.Context, tgID int64) string { return h.name(ctx, tgID) }
+// PlayerName — @username или имя игрока обычным текстом, без разметки.
+func (h *Handler) PlayerName(ctx context.Context, tgID int64) string {
+	p, _ := h.player.GetByID(ctx, tgID)
+	return playerLabel(p, tgID)
+}
 
 // memberCacheTTL — сколько помнить ответ getChatMember.
 const memberCacheTTL = 5 * time.Minute

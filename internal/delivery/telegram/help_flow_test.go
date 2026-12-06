@@ -147,7 +147,7 @@ func TestStartAndHelpFlow(t *testing.T) {
 
 	sent := api.byMethod("sendMessage")
 	start, help := sent[0].body, sent[1].body
-	if s, _ := start["text"].(string); !strings.Contains(s, "Привет, Ivan &lt;b&gt;!") || start["parse_mode"] != "HTML" {
+	if s, _ := start["text"].(string); !strings.Contains(s, `Привет, <a href="tg://user?id=5">Ivan &lt;b&gt;</a>!`) || start["parse_mode"] != "HTML" {
 		t.Errorf("/start: %v", start)
 	}
 	if got := buttons(t, start); len(got) != 2 || got[0].URL != appURL || got[1].CallbackData != "help:main" {
