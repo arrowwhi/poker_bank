@@ -178,12 +178,28 @@ func (h *Handler) SettleReminder(ctx context.Context, r domain.SettleReminder) {
 	if _, err = tgforum.Send(ctx, h.api, req); err == nil {
 		return
 	}
+	if !isReplyTargetNotFound(err) {
+		// Повтор при прочих ошибках (таймаут и т. п.) может задвоить напоминание.
+		logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).Msg("settle reminder: send")
+		return
+	}
 	logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).
-		Msg("settle reminder: reply failed, sending without reply")
+		Msg("settle reminder: settle message not found, sending without reply")
 	req.ReplyToMessageID = 0
 	if _, err = tgforum.Send(ctx, h.api, req); err != nil {
 		logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).Msg("settle reminder: send")
 	}
+}
+
+// isReplyTargetNotFound — Telegram отказал, потому что сообщения, на которое отвечаем, нет
+// («message to be replied not found», «replied message not found»).
+func isReplyTargetNotFound(err error) bool {
+	var apiErr *tg.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	d := strings.ToLower(apiErr.Description)
+	return strings.Contains(d, "repl") && strings.Contains(d, "not found")
 }
 
 // settleReminderText — HTML-текст напоминания о незакрытых переводах; "" — если все закрыты.

@@ -52,6 +52,10 @@ func TestClaimSettleReminders(t *testing.T) {
 	seed(72*time.Hour, true, true, 12)         // все переводы закрыты
 	seed(72*time.Hour, false, false, 0)        // нет сообщения с планом
 	due := seed(72*time.Hour, true, false, 14) // оплачено, но получение не подтверждено
+	// Окно напоминаний — (maxCount+1)×interval = 144ч: игра давнее окна не напоминается
+	// вовсе (count=0, переводы открыты — как у старых игр после деплоя), внутри окна — да.
+	seed(7*24*time.Hour, false, false, 15)
+	edge := seed(140*time.Hour, false, false, 16)
 
 	claim := func() []domain.SettleReminder {
 		t.Helper()
@@ -64,8 +68,9 @@ func TestClaimSettleReminders(t *testing.T) {
 
 	got := claim()
 	want := domain.SettleReminder{GameID: due, ChatID: chatID, SettleMessageID: 14}
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("первое напоминание: got %+v, want [%+v]", got, want)
+	wantEdge := domain.SettleReminder{GameID: edge, ChatID: chatID, SettleMessageID: 16}
+	if len(got) != 2 || !containsReminder(got, want) || !containsReminder(got, wantEdge) {
+		t.Fatalf("первое напоминание: got %+v, want [%+v %+v]", got, want, wantEdge)
 	}
 
 	// Сразу после напоминания игра не отбирается: интервал считается от него.
@@ -83,6 +88,15 @@ func TestClaimSettleReminders(t *testing.T) {
 	if got = claim(); len(got) != 0 {
 		t.Fatalf("после %d напоминаний: got %+v, want empty", maxCount, got)
 	}
+}
+
+func containsReminder(list []domain.SettleReminder, r domain.SettleReminder) bool {
+	for _, x := range list {
+		if x == r {
+			return true
+		}
+	}
+	return false
 }
 
 func exec(t *testing.T, pool *infrapg.Pool, sql string, args ...any) {

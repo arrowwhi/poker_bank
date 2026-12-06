@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	tg "github.com/arrowwhi/infrastructure/telegram"
+
 	"poker_bank/internal/domain"
 	"poker_bank/internal/interfaces"
 	"poker_bank/internal/pkg/tgforum"
@@ -118,7 +120,7 @@ func TestSettleReminderReplies(t *testing.T) {
 
 // Ответить не удалось (план удалён) — то же напоминание уходит обычным сообщением.
 func TestSettleReminderFallbackWithoutReply(t *testing.T) {
-	api := &fakeBotAPI{failReply: true}
+	api := &fakeBotAPI{replyError: "Bad Request: message to be replied not found"}
 	games := service.NewGameService(settleGames{}, nil, nil, nil, reminderSettlements{list: reminderList()}, nil, nil, nil, nil)
 	h := NewHandler(tgforum.NewTracker(), games, service.NewPlayerService(reminderPlayers()), nil, nil, noTopics{})
 	newTestBot(t, api, h)
@@ -137,6 +139,36 @@ func TestSettleReminderFallbackWithoutReply(t *testing.T) {
 	}
 	if sent[0].body["text"] != sent[1].body["text"] {
 		t.Errorf("тексты различаются: %v / %v", sent[0].body["text"], sent[1].body["text"])
+	}
+}
+
+// Прочая ошибка отправки (не «сообщение не найдено») — без повтора, чтобы не задвоить напоминание.
+func TestSettleReminderNoRetryOnOtherError(t *testing.T) {
+	api := &fakeBotAPI{replyError: "Bad Request: not enough rights to send text messages to the chat"}
+	games := service.NewGameService(settleGames{}, nil, nil, nil, reminderSettlements{list: reminderList()}, nil, nil, nil, nil)
+	h := NewHandler(tgforum.NewTracker(), games, service.NewPlayerService(reminderPlayers()), nil, nil, noTopics{})
+	newTestBot(t, api, h)
+
+	h.SettleReminder(context.Background(), domain.SettleReminder{GameID: 12, ChatID: -100, SettleMessageID: 42})
+
+	if sent := api.byMethod("sendMessage"); len(sent) != 1 {
+		t.Fatalf("sendMessage: want 1 попытку, got %+v", sent)
+	}
+}
+
+func TestIsReplyTargetNotFound(t *testing.T) {
+	for desc, want := range map[string]bool{
+		"Bad Request: message to be replied not found": true,
+		"Bad Request: REPLIED MESSAGE NOT FOUND":       true,
+		"Bad Request: chat not found":                  false,
+		"Bad Request: message is not modified":         false,
+	} {
+		if got := isReplyTargetNotFound(&tg.APIError{Code: 400, Description: desc}); got != want {
+			t.Errorf("%q: got %v, want %v", desc, got, want)
+		}
+	}
+	if isReplyTargetNotFound(context.DeadlineExceeded) {
+		t.Error("таймаут принят за «сообщение не найдено»")
 	}
 }
 
