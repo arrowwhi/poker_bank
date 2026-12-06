@@ -82,14 +82,14 @@ func TestEndGameMessageMentions(t *testing.T) {
 
 	settlements := []domain.Settlement{{FromTgID: 1, ToTgID: 2, AmountRub: 1000}}
 	got := h.buildEndGameMessage(context.Background(), 3, 0, settlements)
-	want := `• <a href="tg://user?id=1">Евгений &amp; Ко</a> → @zakhaarovv: 1000₽`
+	want := `1. <a href="tg://user?id=1">Евгений &amp; Ко</a> → @zakhaarovv: 1000₽`
 	if !strings.Contains(got, want) {
 		t.Errorf("план переводов:\n%s\nнет строки %q", got, want)
 	}
 
 	settlements[0].IsPaid = true
 	got = h.buildEndGameMessage(context.Background(), 3, 0, settlements)
-	if want := `• 🟢<a href="tg://user?id=1">Евгений &amp; Ко</a> → @zakhaarovv`; !strings.Contains(got, want) {
+	if want := `1. 🟢<a href="tg://user?id=1">Евгений &amp; Ко</a> → @zakhaarovv`; !strings.Contains(got, want) {
 		t.Errorf("после отметки:\n%s\nнет строки %q", got, want)
 	}
 

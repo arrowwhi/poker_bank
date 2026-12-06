@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, ApiError, type Settlement } from '../api';
 import { SettlementRow, who } from '../components/domain';
 import { Avatar, Badge, ErrorState, ListRow, Loading, Screen, SectionHeader, useToast } from '../components/ui';
 import { date, handle, netClass, plural, rub, signedRub, time } from '../lib/format';
@@ -16,6 +16,7 @@ export function Results({ id }: { id: number }) {
   const toast = useToast();
   const g = useAsync(() => api.getGame(id), [id], 8000);
   const [busy, setBusy] = useState(false);
+  const [toggling, setToggling] = useState<number | null>(null);
   const game = g.data;
 
   const settlements = game?.settlements ?? [];
@@ -25,6 +26,7 @@ export function Results({ id }: { id: number }) {
   const myDone = mine.every((s) => (s.from.id === meId ? s.is_paid : s.is_received));
 
   const settle = async () => {
+    if (busy || toggling !== null) return;
     setBusy(true);
     try {
       g.set(await api.settle(id));
@@ -38,10 +40,44 @@ export function Results({ id }: { id: number }) {
     }
   };
 
+  // Кнопка у своего незакрытого перевода: ставит или снимает свою отметку на нём одном.
+  // Отправляется желаемое состояние, а не «переключить»: тап по устаревшему экрану не снимет уже поставленную отметку.
+  const toggle = async (s: Settlement, marked: boolean) => {
+    if (busy || toggling !== null) return;
+    setToggling(s.id);
+    try {
+      const next = await api.setSettlementMark(id, s.id, marked);
+      g.set(next);
+      const upd = next.settlements?.find((x) => x.id === s.id);
+      const out = upd?.from.id === meId;
+      const now = upd ? (out ? upd.is_paid : upd.is_received) : marked;
+      haptic.success();
+      toast(now ? (out ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено') : 'Отметка снята', now ? 'success' : 'info');
+    } catch (e) {
+      haptic.error();
+      toast(e instanceof ApiError ? e.message : 'Ошибка', 'danger');
+      g.reload();
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const rowAction = (s: Settlement) => {
+    const out = s.from.id === meId;
+    if ((!out && s.to.id !== meId) || (s.is_paid && s.is_received)) return undefined;
+    const marked = out ? s.is_paid : s.is_received;
+    const cls = marked ? 'btn-neutral' : out ? 'btn-accent' : 'btn-soft';
+    return (
+      <button className={`btn btn-sm ${cls}`} disabled={toggling !== null || busy} onClick={() => toggle(s, !marked)}>
+        {marked ? 'Отменить' : out ? 'Я оплатил' : 'Я получил'}
+      </button>
+    );
+  };
+
   useMainButton(!game || allClosed || !settlements.length ? null :
     !mine.length ? { text: 'Вас нет в переводах', disabled: true, onClick: () => {} } :
     myDone ? { text: '🟢 Вы отметились', disabled: true, onClick: () => {} } :
-    { text: '✅ Я оплатил / получил', progress: busy, onClick: settle });
+    { text: '✅ Я оплатил / получил', progress: busy, disabled: toggling !== null, onClick: settle });
 
   if (g.error && !game) return <ErrorState error={g.error} onRetry={g.reload} />;
   if (!game) return <Loading />;
@@ -71,11 +107,11 @@ export function Results({ id }: { id: number }) {
       <SectionHeader title="Переводы" right={settlements.length ? `закрыто ${closed} из ${settlements.length}` : ''} />
       {settlements.length ? (
         <div className="card flush">
-          {settlements.map((s) => <SettlementRow key={s.id} s={s} meId={meId} />)}
+          {settlements.map((s, i) => <SettlementRow key={s.id} s={s} meId={meId} num={i + 1} action={rowAction(s)} />)}
         </div>
       ) : <div className="hint center">Переводы не нужны — все при своих</div>}
       {!allClosed && settlements.length > 0 && (
-        <div className="hint" style={{ fontSize: 13, padding: '0 4px' }}>🟢 у отправителя — «оплатил», у получателя — «получил». Нажмите кнопку, когда перевели или получили деньги.</div>
+        <div className="hint" style={{ fontSize: 13, padding: '0 4px' }}>🟢 у отправителя — «оплатил», у получателя — «получил». Отметьте свой перевод кнопкой в строке (до закрытия перевода отметку можно отменить) или все свои сразу кнопкой внизу.</div>
       )}
 
       <SectionHeader title="Результаты" right={`${results.length} ${plural(results.length, 'игрок', 'игрока', 'игроков')}`} />

@@ -187,10 +187,10 @@ func TestMenuCommandsAreRegistered(t *testing.T) {
 
 func TestSettleMarkupKeepsAppButton(t *testing.T) {
 	h := testHandler("bot", "app")
-	if m := h.settleMarkup(7, nil); m == nil || len(m.InlineKeyboard) != 1 || m.InlineKeyboard[0][0].URL != "https://t.me/bot/app?startapp=g7" {
+	if m := h.settleMarkup(context.Background(), 7, nil); m == nil || len(m.InlineKeyboard) != 1 || m.InlineKeyboard[0][0].URL != "https://t.me/bot/app?startapp=g7" {
 		t.Errorf("без переводов ждём только кнопку итогов: %+v", m)
 	}
-	if m := testHandler("", "").settleMarkup(7, nil); m != nil {
+	if m := testHandler("", "").settleMarkup(context.Background(), 7, nil); m != nil {
 		t.Errorf("без переводов и без приложения ждём nil: %+v", m)
 	}
 }

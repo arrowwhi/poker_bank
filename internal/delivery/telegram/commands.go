@@ -228,7 +228,7 @@ func (h *Handler) doEndGame(c *Context, force bool) error {
 	if res.Cancelled {
 		return c.Reply(emptyGameCancelledText(game.ID))
 	}
-	m, err := c.ReplyMessage(h.buildEndGameMessage(ctx, game.ID, res.BankRub, res.Settlements), h.settleMarkup(game.ID, res.Settlements))
+	m, err := c.ReplyMessage(h.buildEndGameMessage(ctx, game.ID, res.BankRub, res.Settlements), h.settleMarkup(ctx, game.ID, res.Settlements))
 	if err != nil {
 		return err
 	}
@@ -900,9 +900,9 @@ func (h *Handler) handleGame(c *Context) error {
 		}
 		if len(settlements) > 0 {
 			sb.WriteString("\n💸 Переводы:\n")
-			for _, s := range settlements {
-				fmt.Fprintf(&sb, "• %s%s → %s%s: %d₽\n",
-					settleMark(s.IsPaid), name(s.FromTgID), settleMark(s.IsReceived), name(s.ToTgID), s.AmountRub)
+			for i, s := range settlements {
+				fmt.Fprintf(&sb, "%d. %s%s → %s%s: %d₽\n",
+					i+1, settleMark(s.IsPaid), name(s.FromTgID), settleMark(s.IsReceived), name(s.ToTgID), s.AmountRub)
 			}
 		}
 	}
@@ -1136,22 +1136,31 @@ func (h *Handler) handleEndGameCallback(c *Context, parts []string) error {
 		_ = c.Edit(emptyGameCancelledText(gameID))
 		return c.Respond()
 	}
-	_ = c.Edit(h.buildEndGameMessage(ctx, gameID, res.BankRub, res.Settlements), h.settleMarkup(gameID, res.Settlements))
+	_ = c.Edit(h.buildEndGameMessage(ctx, gameID, res.BankRub, res.Settlements), h.settleMarkup(ctx, gameID, res.Settlements))
 	if m := c.Callback().Message; m != nil {
 		h.rememberSettleMessage(ctx, gameID, m.MessageID)
 	}
 	return c.Respond()
 }
 
-// handleSettleCallback отмечает переводы нажавшего: исходящие — «оплачено»,
-// входящие — «получено». Формат data: settle:<game_id>
+// handleSettleCallback обрабатывает кнопки под планом переводов. Формат data:
+//   - settle:<game_id> — общая кнопка: отметить все свои переводы (исходящие —
+//     «оплатил», входящие — «получил»);
+//   - settle:<game_id>:<settlement_id> — кнопка одного перевода: поставить или снять
+//     свою отметку на нём (закрытый перевод не меняется).
 func (h *Handler) handleSettleCallback(c *Context, parts []string) error {
-	if len(parts) != 2 {
+	if len(parts) != 2 && len(parts) != 3 {
 		return c.Respond()
 	}
 	gameID, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
 		return c.Respond()
+	}
+	var settlementID int64
+	if len(parts) == 3 {
+		if settlementID, err = strconv.ParseInt(parts[2], 10, 64); err != nil {
+			return c.Respond()
+		}
 	}
 
 	ctx := context.Background()
@@ -1161,12 +1170,21 @@ func (h *Handler) handleSettleCallback(c *Context, parts []string) error {
 	if err != nil {
 		return c.Respond(&CallbackResponse{Text: "Игра не найдена."})
 	}
-	if game.Status != domain.GameStatusFinished {
-		return c.Respond(&CallbackResponse{Text: "Игра не завершена."})
-	}
 
-	changed, err := h.game.MarkSettlementsByPlayer(ctx, gameID, senderID)
+	answer := "Отмечено ✅"
+	if len(parts) == 2 {
+		err = h.game.MarkSettlementsByPlayer(ctx, game, senderID)
+	} else {
+		var marked bool
+		marked, _, err = h.game.SetSettlementMark(ctx, game, settlementID, senderID, nil)
+		if !marked {
+			answer = "Отметка снята"
+		}
+	}
 	if err != nil {
+		if text := settleErrorText(err); text != "" {
+			return c.Respond(&CallbackResponse{Text: text})
+		}
 		logger.Error(ctx).Err(err).Int64("game_id", gameID).Msg("отметка переводов")
 		return c.Respond(&CallbackResponse{Text: "Ошибка. Попробуй позже."})
 	}
@@ -1177,18 +1195,29 @@ func (h *Handler) handleSettleCallback(c *Context, parts []string) error {
 		return c.Respond(&CallbackResponse{Text: "Ошибка. Попробуй позже."})
 	}
 
-	if changed == 0 {
-		for _, s := range settlements {
-			if s.FromTgID == senderID || s.ToTgID == senderID {
-				return c.Respond(&CallbackResponse{Text: "Уже отмечено."})
-			}
-		}
-		return c.Respond(&CallbackResponse{Text: "Вас нет в переводах этой игры."})
-	}
+	// Когда все расчёты закрыты, кнопки отметки пропадают, остаётся только ссылка на приложение.
+	_ = c.Edit(h.buildEndGameMessage(ctx, gameID, game.BankDeltaRub, settlements), h.settleMarkup(ctx, gameID, settlements))
+	return c.Respond(&CallbackResponse{Text: answer})
+}
 
-	// Когда все расчёты закрыты, кнопка отметки пропадает, остаётся только ссылка на приложение.
-	_ = c.Edit(h.buildEndGameMessage(ctx, gameID, game.BankDeltaRub, settlements), h.settleMarkup(gameID, settlements))
-	return c.Respond(&CallbackResponse{Text: "Отмечено ✅"})
+// settleErrorText — ответ на нажатие кнопки перевода для ожидаемых ошибок сервиса;
+// пустая строка — ошибка неожиданная.
+func settleErrorText(err error) string {
+	switch {
+	case errors.Is(err, service.ErrGameNotFinished):
+		return "Игра не завершена."
+	case errors.Is(err, service.ErrAlreadyMarked):
+		return "Уже отмечено."
+	case errors.Is(err, service.ErrNotInSettlements):
+		return "Вас нет в переводах этой игры."
+	case errors.Is(err, service.ErrNotYourSettlement):
+		return "Это не ваш перевод"
+	case errors.Is(err, service.ErrSettlementClosed):
+		return "Перевод уже закрыт"
+	case errors.Is(err, service.ErrSettlementNotFound):
+		return "Перевод не найден."
+	}
+	return ""
 }
 
 // handleDealerCashOutCallback выполняет cashout после подтверждения дилером.
@@ -1362,6 +1391,7 @@ func (h *Handler) buildActiveParticipantsList(ctx context.Context, playerIDs []i
 }
 
 // buildEndGameMessage формирует итоговое сообщение с планом переводов.
+// Переводы нумеруются по порядку ListByGame (по id) — те же номера на кнопках.
 // 🟢 перед именем отправителя — «оплатил», перед именем получателя — «получил».
 func (h *Handler) buildEndGameMessage(ctx context.Context, gameID int64, bankDelta int, settlements []domain.Settlement) string {
 	sb := strings.Builder{}
@@ -1376,19 +1406,22 @@ func (h *Handler) buildEndGameMessage(ctx context.Context, gameID int64, bankDel
 	}
 
 	sb.WriteString("\n💸 Переводы:\n")
-	for _, s := range settlements {
+	for i, s := range settlements {
 		from, _ := h.player.GetByID(ctx, s.FromTgID)
 		to, _ := h.player.GetByID(ctx, s.ToTgID)
-		fmt.Fprintf(&sb, "• %s%s → %s%s: %d₽\n",
-			settleMark(s.IsPaid), playerMention(from, s.FromTgID),
+		fmt.Fprintf(&sb, "%d. %s%s → %s%s: %d₽\n",
+			i+1, settleMark(s.IsPaid), playerMention(from, s.FromTgID),
 			settleMark(s.IsReceived), playerMention(to, s.ToTgID),
 			s.AmountRub)
 	}
-	switch {
-	case allSettled(settlements):
+	if allSettled(settlements) {
 		sb.WriteString("\n✅ Все расчёты закрыты.")
-	case h.webAppLink("") != "":
-		sb.WriteString("\nОтметьте перевод кнопкой ниже или в приложении.")
+		return sb.String()
+	}
+	sb.WriteString("\nНажмите на свой перевод, чтобы отметить оплату или получение, повторное нажатие снимает отметку. " +
+		"«Все мои» отмечает все ваши переводы сразу.")
+	if h.webAppLink("") != "" {
+		sb.WriteString(" Отметить можно и в приложении.")
 	}
 	return sb.String()
 }
@@ -1410,16 +1443,91 @@ func allSettled(settlements []domain.Settlement) bool {
 	return true
 }
 
-// settleMarkup возвращает клавиатуру под планом переводов: кнопку отметки оплаты/получения
-// (пока есть незакрытые переводы) и ссылку на итоги игры в приложении. nil — если нет ни того, ни другого.
-func (h *Handler) settleMarkup(gameID int64, settlements []domain.Settlement) *Markup {
+// Клавиатура под планом переводов.
+const (
+	// settleWideButtonsMax — при стольких открытых переводах и меньше у каждого своя строка
+	// с именами; больше — короткие кнопки «№N · [🟢 · ]сумма» по две в строке.
+	settleWideButtonsMax = 6
+	// settleButtonNameRunes — предел длины имени на кнопке перевода (в символах).
+	settleButtonNameRunes = 12
+)
+
+// settleMarkup возвращает клавиатуру под планом переводов, сверху вниз: по кнопке на
+// каждый незакрытый перевод (settle:<game_id>:<settlement_id>), общую кнопку «все мои»
+// (settle:<game_id>) — пока есть незакрытые переводы, и ссылку на итоги игры в приложении.
+// nil — если кнопок нет совсем.
+func (h *Handler) settleMarkup(ctx context.Context, gameID int64, settlements []domain.Settlement) *Markup {
 	var m *Markup
 	if len(settlements) > 0 && !allSettled(settlements) {
-		m = &Markup{InlineKeyboard: [][]Button{{
-			{Text: "✅ Я оплатил / получил", CallbackData: fmt.Sprintf("settle:%d", gameID)},
-		}}}
+		rows := h.settlementButtons(ctx, gameID, settlements)
+		rows = append(rows, []Button{
+			{Text: "✅ Я оплатил / получил — все мои", CallbackData: fmt.Sprintf("settle:%d", gameID)},
+		})
+		m = &Markup{InlineKeyboard: rows}
 	}
 	return h.withAppButton(m, btnAppResults, gameStartParam(gameID))
+}
+
+// settlementButtons — строки кнопок незакрытых переводов. Номер на кнопке — номер
+// перевода в тексте плана. Переводы без id (план не перечитан из базы) кнопок не получают.
+func (h *Handler) settlementButtons(ctx context.Context, gameID int64, settlements []domain.Settlement) [][]Button {
+	type item struct {
+		num int
+		s   domain.Settlement
+	}
+	var open []item
+	for i, s := range settlements {
+		if s.ID != 0 && !s.Closed() {
+			open = append(open, item{num: i + 1, s: s})
+		}
+	}
+
+	var rows [][]Button
+	if len(open) <= settleWideButtonsMax {
+		for _, it := range open {
+			text := fmt.Sprintf("№%d · %s%s → %s%s · %d₽", it.num,
+				settleMark(it.s.IsPaid), h.buttonName(ctx, it.s.FromTgID),
+				settleMark(it.s.IsReceived), h.buttonName(ctx, it.s.ToTgID), it.s.AmountRub)
+			rows = append(rows, []Button{settleButton(gameID, it.s.ID, text)})
+		}
+		return rows
+	}
+	for i, it := range open {
+		// Коротко: номер, 🟢 — если одна из сторон уже отметилась, сумма.
+		mark := ""
+		if it.s.IsPaid || it.s.IsReceived {
+			mark = "🟢 · "
+		}
+		b := settleButton(gameID, it.s.ID, fmt.Sprintf("№%d · %s%d₽", it.num, mark, it.s.AmountRub))
+		if i%2 == 0 {
+			rows = append(rows, []Button{b})
+		} else {
+			rows[len(rows)-1] = append(rows[len(rows)-1], b)
+		}
+	}
+	return rows
+}
+
+func settleButton(gameID, settlementID int64, text string) Button {
+	return Button{Text: text, CallbackData: fmt.Sprintf("settle:%d:%d", gameID, settlementID)}
+}
+
+// buttonName — имя игрока для подписи кнопки (обычный текст, не HTML): @username,
+// иначе имя из профиля, укороченное до settleButtonNameRunes символов.
+func (h *Handler) buttonName(ctx context.Context, tgID int64) string {
+	name := fmt.Sprintf("id%d", tgID)
+	if p, err := h.player.GetByID(ctx, tgID); err == nil && p != nil {
+		switch {
+		case p.Username != "":
+			name = "@" + p.Username
+		case strings.TrimSpace(p.DisplayName) != "":
+			name = strings.TrimSpace(p.DisplayName)
+		}
+	}
+	if r := []rune(name); len(r) > settleButtonNameRunes {
+		name = string(r[:settleButtonNameRunes-1]) + "…"
+	}
+	return name
 }
 
 // --- форматирование (имена игроков — names.go) ---

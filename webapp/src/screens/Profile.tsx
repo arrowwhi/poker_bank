@@ -26,15 +26,21 @@ export function Profile({ userId, chatId: initialChat }: { userId?: number; chat
   const streak = useMemo(() => (s ? plusStreaks(s.history) : { best: 0, current: 0 }), [s]);
   const bw = useMemo(() => (s ? bestWorst(s.history) : {}), [s]);
 
-  // Отметка уходит одним запросом: повторный тап по той же кнопке, пока она в полёте, игнорируется.
+  // Отметка ставится только на этом переводе (не на всех переводах игры). Уходит одним запросом:
+  // повторный тап по той же кнопке, пока она в полёте, игнорируется. Отмеченный перевод пропадает
+  // из списка; снять отметку можно на экране итогов игры.
   const [marking, setMarking] = useState<number | null>(null);
   const markDebt = async (d: OpenDebt) => {
     if (marking !== null) return;
     setMarking(d.id);
     try {
-      await api.settle(d.game_id);
+      // Явно «отметить»: если перевод уже отмечен в чате или на экране итогов, повтор ничего не снимет.
+      const game = await api.setSettlementMark(d.game_id, d.id, true);
+      const upd = game.settlements?.find((x) => x.id === d.id);
+      const out = upd ? upd.from.id === me.user.id : d.direction === 'out';
+      const marked = upd ? (out ? upd.is_paid : upd.is_received) : true;
       haptic.success();
-      toast(d.direction === 'out' ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено', 'success');
+      toast(marked ? (out ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено') : 'Отметка не поставлена', marked ? 'success' : 'danger');
       await st.reload();
     } catch (e) {
       haptic.error();

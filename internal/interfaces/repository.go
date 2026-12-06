@@ -90,12 +90,15 @@ type GameResultRepository interface {
 
 // SettlementRepository defines persistence operations for settlements.
 type SettlementRepository interface {
-	InsertBulk(ctx context.Context, settlements []domain.Settlement) error
 	ListByGame(ctx context.Context, gameID int64) ([]domain.Settlement, error)
-	MarkPaid(ctx context.Context, id int64) error
 	// MarkByPlayer marks every unpaid outgoing settlement of the player as paid and
 	// every unreceived incoming one as received. Returns the number of changed rows.
 	MarkByPlayer(ctx context.Context, gameID, tgID int64) (int64, error)
+	// MarkOne ставит или снимает отметку игрока на одном переводе игры (отправитель —
+	// «оплатил», получатель — «получил»): want == nil — переключить, иначе установить
+	// (идемпотентно). Снять отметку с закрытого перевода нельзя. Перевода нет в игре —
+	// ошибка, оборачивающая infrapg.ErrNoRows.
+	MarkOne(ctx context.Context, gameID, settlementID, tgID int64, want *bool) (domain.SettlementMark, error)
 	ListOpenByPlayer(ctx context.Context, tgID int64) ([]domain.Settlement, error)
 }
 

@@ -52,12 +52,17 @@ func apiOnPostgres(t *testing.T) (http.Handler, func(chatID, playerID int64, net
 
 // apiOnPool — то же поверх готового пула: тест сам наполняет базу.
 func apiOnPool(pool *infrapg.Pool) http.Handler {
+	return apiOnPoolWith(pool, stubNotifier{})
+}
+
+// apiOnPoolWith — apiOnPool с заданным notifier.
+func apiOnPoolWith(pool *infrapg.Pool, notifier Notifier) http.Handler {
 	games := service.NewGameService(
 		postgres.NewGameRepo(pool), postgres.NewLedgerRepo(pool), postgres.NewParticipantRepo(pool),
 		postgres.NewGameResultRepo(pool), postgres.NewSettlementRepo(pool), postgres.NewPendingActionRepo(pool),
 		postgres.NewChatRepo(pool), postgres.NewTxManager(pool), nil,
 	)
-	a := &api{games: games, players: service.NewPlayerService(postgres.NewPlayerRepo(pool)), notifier: stubNotifier{}}
+	a := &api{games: games, players: service.NewPlayerService(postgres.NewPlayerRepo(pool)), notifier: notifier}
 
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) {

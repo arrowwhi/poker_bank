@@ -82,6 +82,9 @@ export class HttpApi implements BankirApi {
     return this.req<GameDetail>('POST', `/api/games/${id}/transfer_dealer`, { user_id });
   }
   settle(id: number) { return this.req<GameDetail>('POST', `/api/games/${id}/settle`, {}); }
+  setSettlementMark(id: number, sid: number, marked: boolean) {
+    return this.req<GameDetail>('POST', `/api/games/${id}/settlements/${sid}/mark`, { marked });
+  }
 
   getMyStats(chatId?: number | null) { return this.req<PlayerStats>('GET', '/api/stats/me', undefined, { chat_id: chatId }); }
   getUserStats(userId: number, chatId?: number | null) {
