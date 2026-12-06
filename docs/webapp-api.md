@@ -27,7 +27,7 @@
 | Pending: create/get/resolve/expire, идемпотентный `Resolve ... WHERE status='pending'` | `PendingService`, `PendingActionRepo` | Частично: валидация запросов и исполнение подтверждения лежат в хендлерах |
 | Undo последних N | `GameService.UndoLast` → `LedgerRepo.VoidLastN` | Только глобальный undo; per-player undo нет |
 | Завершение игры (агрегаты + план переводов + транзакция) | `GameService.Finish`, `ComputeGameResults`, `ApplyBankDelta`, `ComputeSettlements` | Да. Предпроверки (active-участники, банк ≠ 0) лежат в `doEndGame` |
-| Отметка «оплатил/получил» | `GameService.MarkSettlementsByPlayer` → `SettlementRepo.MarkByPlayer` | Да |
+| Отметка «оплатил/получил» | `GameService.MarkSettlementsByPlayer` → `SettlementRepo.MarkByPlayer` (все свои переводы), `GameService.ToggleSettlement` → `SettlementRepo.ToggleOne` (один перевод) | Да |
 | Банк | `LedgerRepo.GetBank` | Да |
 | Leaderboard чата | `GameResultRepo.GetLeaderboard` | Да |
 | Результаты игрока в чате | `GameResultRepo.ListByPlayer(player, chat)` (сорт. `ended_at DESC`) | Да (тайлы, график, серии) |
@@ -47,7 +47,7 @@
 | `handleDealerJoin/Rebuy/CashOut` + callbacks `djoin/drebuy/dcashout` | `GameService.DealerBuyIn/DealerRebuy/DealerCashOut(ctx, gameID, actorID, targetID[, chips])` с проверкой дилера и статуса цели | `ErrNotDealer`, `ErrAlreadyInGame`, `ErrNotInGame`, `ErrInvalidChipsAmount` |
 | `doEndGame` + `handleEndGameCallback` (дублируют друг друга) | `GameService.End(ctx, gameID, actorID, force bool) ([]Settlement, error)` + `notifier.GameFinished` (сохраняет `settle_message_id`) | `ErrNotDealer`, `*ActiveParticipantsError{Players}`, `*BankMismatchError{BankRub}` |
 | `handleCancelCallback` | `GameService.CancelGame(ctx, gameID, actorID)`: отменяет pending (`CancelByGame`), правит их сообщения | `ErrNotDealer`, `ErrGameNotActive` |
-| `handleSettleCallback` (подсчёт changed + «уже отмечено / вас нет в переводах») | `GameService.MarkSettlements(ctx, gameID, actorID) (MarkResult, error)` + `notifier.SettlementsChanged` | `ErrNotInSettlements`, `ErrAlreadyMarked` |
+| `handleSettleCallback` (общая кнопка и кнопки переводов) | `GameService.MarkSettlementsByPlayer(ctx, g, actorID) error`, `GameService.ToggleSettlement(ctx, g, settlementID, actorID) (marked bool, err error)` + `notifier.SettlementsChanged` | `ErrGameNotFinished`, `ErrNotInSettlements`, `ErrAlreadyMarked`, `ErrSettlementNotFound`, `ErrNotYourSettlement`, `ErrSettlementClosed` |
 | Агрегаты по игрокам в `handleStatus` и `handleMe`, повтор `ComputeGameResults` | `GameService.Snapshot(ctx, gameID, viewerID) (*GameSnapshot, error)`: игра, банк, участники с net/in/out/buy-in/rebuy, pending, роль зрителя, `CanFinish`/блокер | — |
 | Победитель и проигравший в `handleHistory`, winrate/avg в `statsPlayer`, winrate в `statsLeaderboard` | `StatsService.History`, `StatsService.PlayerProfile`, `StatsService.Leaderboard` | — |
 | `resolveRole` | `GameSnapshot.ViewerRole` | — |
@@ -196,7 +196,11 @@ Middleware `auth.InitData`:
 | 409 | `already_resolved` | гонка approve (чат vs приложение), `details.status` |
 | 409 | `active_participants` | `details.players: [PlayerRef]` |
 | 409 | `bank_mismatch` | `details.bank_rub` (+ подсказка `force`) |
-| 409 | `not_in_settlements` / `already_marked` | отметка оплаты |
+| 409 | `not_finished` | отметка оплаты в незавершённой игре (`ErrGameNotFinished`) |
+| 409 | `not_in_settlements` / `already_marked` | общая отметка оплаты (`/settle`) |
+| 404 | `settlement_not_found` | перевода нет в этой игре (`ErrSettlementNotFound`) |
+| 403 | `not_your_settlement` | отметка чужого перевода (`ErrNotYourSettlement`) |
+| 409 | `settlement_closed` | перевод оплачен и получен, менять нельзя (`ErrSettlementClosed`) |
 | 422 | `invalid_params` | неположительные числа и т.п., `details.field` |
 | 422 | `rate_not_proportional` | `buy_in_rub*rebuy_chips != rebuy_rub*buy_in_chips` |
 | 422 | `invalid_chips` | `ChipsToRub` не целое, `details.rate = {rub, chips}` |
@@ -364,10 +368,13 @@ Middleware `auth.InitData`:
 
 #### Расчёты
 
-**`POST /api/games/{game_id}/settlements/mark`** — auth + member. Аналог кнопки «Я оплатил / получил». Отмечает все мои исходящие (`is_paid`) и входящие (`is_received`) переводы.
-→ `200 { "settlements": [Settlement], "all_settled": true, "changed": 2 }`. Сообщение в чате правится по `settle_message_id`. Когда `all_settled`, кнопка убирается и добавляется «✅ Все расчёты закрыты».
-Ошибки: `409 game_not_finished`, `not_in_settlements`, `already_marked`.
-Тело пустое. Отметка по одному переводу (`/settlements/{id}/mark`) — не для MVP, семантика бота «всё моё разом».
+Под планом переводов в чате — кнопка у каждого незакрытого перевода (`settle:<game_id>:<settlement_id>`) и общая «все мои» (`settle:<game_id>`). Приложение повторяет обе. Оба эндпоинта: auth + доступ к игре (дилер, участник или член группы), тело пустое, ответ — полный `GameDetail` (как у `GET /api/games/{id}`). После успеха сообщение с планом в чате правится по `games.settle_message_id` (`notifier.SettlementsChanged`).
+
+**`POST /api/games/{id}/settle`** — общая кнопка «Я оплатил / получил». Ставит отметки на всех моих переводах игры: исходящие → `is_paid`, входящие → `is_received`. Только ставит, ничего не снимает.
+Ошибки: `409 not_finished`, `409 not_in_settlements` (меня нет в переводах), `409 already_marked` (все мои отметки уже стоят).
+
+**`POST /api/games/{id}/settlements/{sid}/mark`** — кнопка одного перевода. Переключает мою отметку на переводе `sid`: отправитель ставит или снимает «оплатил» (`is_paid`, `paid_at`), получатель — «получил» (`is_received`, `received_at`). Перевод, отмеченный обеими сторонами, закрыт: его не меняет ни одна сторона. Строка перевода блокируется (`SELECT … FOR UPDATE`), одновременные нажатия выполняются по очереди.
+Ошибки: `409 not_finished`, `404 settlement_not_found` (перевода с таким id в этой игре нет), `403 not_your_settlement` (я не отправитель и не получатель), `409 settlement_closed`.
 
 **`GET /api/me/debts`** — auth. Открытые переводы по всем чатам, где я отправитель с `!is_paid` или получатель с `!is_received`. Чаты фильтруются по членству (проверка кешем/`chat_members`).
 ```jsonc
@@ -420,7 +427,7 @@ Middleware `auth.InitData`:
 | POST requests REBUY/CASHOUT | — | active | active |
 | DELETE requests/{id} | автор | автор | автор |
 | approve/reject, entries, void, finish, cancel | — | — | ✓ |
-| settlements/mark | в переводах | в переводах | в переводах |
+| settle, settlements/{sid}/mark | в переводах | в переводах | в переводах |
 
 ---
 
@@ -444,7 +451,7 @@ Middleware `auth.InitData`:
 - Запрос создан в приложении → `notifier.PendingCreated` публикует сообщение с той же клавиатурой `pa:<id>:yes|no` и делает `SetMessageID`. Значит, дилер может одобрить хоть в чате, хоть в приложении.
 - Одобрено в чате → в БД `confirmed` → приложение увидит это на следующем poll (≤ 3 с).
 - Истёк (джоб, 30 мин) → `ExpireOlderThan … RETURNING` → `notifier.PendingResolved` для каждого.
-- Отметка оплаты в приложении → `notifier.SettlementsChanged` правит план по `games.settle_message_id`. Нажатие `settle:` в чате правит то же сообщение, а приложение увидит изменение на poll.
+- Отметка оплаты в приложении → `notifier.SettlementsChanged` правит план по `games.settle_message_id`. Нажатие `settle:<id>` или `settle:<id>:<sid>` в чате правит то же сообщение, а приложение увидит изменение на poll.
 - Правка сообщения, которое старше 48 ч или удалено, падает с ошибкой Telegram: её логировать и игнорировать.
 - Уведомление дилеру «новый запрос» в приложении = появление нового `pending[].id` в ответе poll (бейдж на сегменте «Дилер», `HapticFeedback.notificationOccurred`). В чате сообщение уже есть, отдельный push не нужен.
 
