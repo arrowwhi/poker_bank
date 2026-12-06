@@ -19,6 +19,7 @@ func settlePlayers() mapPlayers {
 		1: {TelegramUserID: 1, DisplayName: "Евгений"},
 		2: {TelegramUserID: 2, Username: "zakhaarovv"},
 		3: {TelegramUserID: 3, DisplayName: "Очень Длинное Имя Игрока"},
+		4: {TelegramUserID: 4, DisplayName: "Аномально Длинное Имя Игрока Без Username Вообще"},
 	}
 }
 
@@ -49,16 +50,16 @@ func callbacks(m *Markup) []string {
 	return out
 }
 
-// План нумеруется по порядку переводов, 🟢 стоит перед отметившимся.
-func TestEndGameMessageNumbered(t *testing.T) {
+// План — список «•» без номеров, 🟢 стоит перед отметившимся.
+func TestEndGameMessageList(t *testing.T) {
 	h := settleHandler(false)
 	text := h.buildEndGameMessage(context.Background(), 7, 0, []domain.Settlement{
 		{ID: 11, FromTgID: 1, ToTgID: 2, AmountRub: 500, IsPaid: true},
 		{ID: 12, FromTgID: 3, ToTgID: 2, AmountRub: 300, IsReceived: true},
 	})
 	for _, want := range []string{
-		"1. 🟢" + linkEvgeny + " → @zakhaarovv: 500₽\n",
-		`2. <a href="tg://user?id=3">Очень Длинное Имя Игрока</a> → 🟢@zakhaarovv: 300₽` + "\n",
+		"• 🟢" + linkEvgeny + " → @zakhaarovv: 500₽\n",
+		`• <a href="tg://user?id=3">Очень Длинное Имя Игрока</a> → 🟢@zakhaarovv: 300₽` + "\n",
 		"повторное нажатие снимает отметку",
 	} {
 		if !strings.Contains(text, want) {
@@ -77,9 +78,9 @@ func TestEndGameMessageNumbered(t *testing.T) {
 	}
 }
 
-// До шести открытых переводов — по широкой кнопке в строке с именами, закрытый перевод
+// По кнопке в строке на каждый незакрытый перевод с полными именами и 🟢, закрытый перевод
 // кнопки не получает, ниже — общая кнопка и ссылка на приложение.
-func TestSettleMarkupWide(t *testing.T) {
+func TestSettleMarkupButtons(t *testing.T) {
 	h := settleHandler(true)
 	m := h.settleMarkup(context.Background(), 7, []domain.Settlement{
 		{ID: 11, FromTgID: 1, ToTgID: 2, AmountRub: 500, IsPaid: true},
@@ -91,12 +92,12 @@ func TestSettleMarkupWide(t *testing.T) {
 	}
 	rows := m.InlineKeyboard
 	if len(rows[0]) != 1 || len(rows[1]) != 1 {
-		t.Fatalf("широкие кнопки — по одной в строке: %+v", rows)
+		t.Fatalf("кнопки переводов — по одной в строке: %+v", rows)
 	}
-	if got, want := rows[0][0].Text, "№1 · 🟢Евгений → @zakhaarovv · 500₽"; got != want {
+	if got, want := rows[0][0].Text, "🟢Евгений → @zakhaarovv · 500₽"; got != want {
 		t.Errorf("кнопка 1: %q, want %q", got, want)
 	}
-	if got, want := rows[1][0].Text, "№3 · Очень Длинн… → 🟢Евгений · 200₽"; got != want {
+	if got, want := rows[1][0].Text, "Очень Длинное Имя Игрока → 🟢Евгений · 200₽"; got != want {
 		t.Errorf("кнопка 3: %q, want %q", got, want)
 	}
 	want := []string{"settle:7:11", "settle:7:13", "settle:7", "url:https://t.me/bot/app?startapp=g7"}
@@ -113,35 +114,52 @@ func TestSettleMarkupWide(t *testing.T) {
 	}
 }
 
-// Больше шести открытых переводов — короткие кнопки «№N · сумма» по две в строке,
-// 🟢 — если одна сторона уже отметилась.
-func TestSettleMarkupCompact(t *testing.T) {
+// Больше шести открытых переводов — всё равно по одной полной кнопке в строке.
+func TestSettleMarkupManyTransfers(t *testing.T) {
 	h := settleHandler(false)
 	var ss []domain.Settlement
 	for i := 1; i <= 8; i++ {
 		ss = append(ss, domain.Settlement{ID: int64(100 + i), FromTgID: 1, ToTgID: 2, AmountRub: i * 100})
 	}
-	ss[1].IsPaid, ss[1].IsReceived = true, true // №2 закрыт — 7 открытых
-	ss[2].IsReceived = true                     // №3 отмечен получателем
+	ss[1].IsPaid, ss[1].IsReceived = true, true // второй закрыт — 7 открытых
+	ss[2].IsReceived = true                     // третий отмечен получателем
 	m := h.settleMarkup(context.Background(), 7, ss)
 	if m == nil {
 		t.Fatal("клавиатура nil")
 	}
 	rows := m.InlineKeyboard
-	// 7 кнопок по две — 4 строки, плюс общая; приложения нет.
-	if len(rows) != 5 {
-		t.Fatalf("строк %d, want 5: %+v", len(rows), rows)
+	// 7 переводов по одному в строке плюс общая; приложения нет.
+	if len(rows) != 8 {
+		t.Fatalf("строк %d, want 8: %+v", len(rows), rows)
 	}
-	for i, n := range []int{2, 2, 2, 1, 1} {
-		if len(rows[i]) != n {
-			t.Errorf("строка %d: %d кнопок, want %d", i, len(rows[i]), n)
+	for i, row := range rows {
+		if len(row) != 1 {
+			t.Errorf("строка %d: %d кнопок, want 1", i, len(row))
 		}
 	}
-	if rows[0][0].Text != "№1 · 100₽" || rows[0][1].Text != "№3 · 🟢 · 300₽" || rows[3][0].Text != "№8 · 800₽" {
-		t.Errorf("подписи: %+v", rows)
+	if got, want := rows[0][0].Text, "Евгений → @zakhaarovv · 100₽"; got != want {
+		t.Errorf("первая кнопка: %q, want %q", got, want)
 	}
-	if rows[0][1].CallbackData != "settle:7:103" || rows[4][0].CallbackData != "settle:7" {
+	if got, want := rows[1][0].Text, "Евгений → 🟢@zakhaarovv · 300₽"; got != want {
+		t.Errorf("вторая кнопка: %q, want %q", got, want)
+	}
+	if rows[1][0].CallbackData != "settle:7:103" || rows[6][0].CallbackData != "settle:7:108" || rows[7][0].CallbackData != "settle:7" {
 		t.Errorf("callback: %+v", rows)
+	}
+}
+
+// Аномально длинное имя обрезается с многоточием, чтобы сумма не терялась.
+func TestSettleButtonNameLimit(t *testing.T) {
+	h := settleHandler(false)
+	m := h.settleMarkup(context.Background(), 7, []domain.Settlement{{ID: 11, FromTgID: 4, ToTgID: 1, AmountRub: 900}})
+	got := m.InlineKeyboard[0][0].Text
+	name := strings.TrimSuffix(got, " → Евгений · 900₽")
+	if name == got {
+		t.Fatalf("подпись %q без получателя и суммы", got)
+	}
+	if r := []rune(name); len(r) != settleButtonNameRunes || !strings.HasSuffix(name, "…") ||
+		!strings.HasPrefix("Аномально Длинное Имя Игрока Без Username Вообще", strings.TrimSuffix(name, "…")) {
+		t.Errorf("имя %q: ждём %d символов с многоточием", name, settleButtonNameRunes)
 	}
 }
 
@@ -219,7 +237,7 @@ func TestSettleCallbackAnswers(t *testing.T) {
 				t.Fatalf("правок сообщения %d, want edited=%v", len(edits), tc.edited)
 			}
 			if tc.edited {
-				assertHTML(t, "план", edits[0].body, "1. 🟢"+linkEvgeny+" → @zakhaarovv: 1000₽")
+				assertHTML(t, "план", edits[0].body, "• 🟢"+linkEvgeny+" → @zakhaarovv: 1000₽")
 				if !strings.Contains(fmt.Sprint(edits[0].body["reply_markup"]), "settle:3:11") {
 					t.Errorf("нет кнопки перевода: %v", edits[0].body["reply_markup"])
 				}

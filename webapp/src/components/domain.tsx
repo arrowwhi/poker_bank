@@ -93,15 +93,14 @@ export function GameCard({ g, meId, onClick }: { g: GameSummary; meId: number; o
 
 /**
  * Строка перевода: 🟢 у отправителя — «оплатил», у получателя — «получил».
- * num — номер перевода в плане (тот же, что в сообщении бота), action — кнопка справа.
+ * action — кнопка справа.
  */
-export function SettlementRow({ s, meId, num, action }: { s: Settlement; meId: number; num?: number; action?: ReactNode }) {
+export function SettlementRow({ s, meId, action }: { s: Settlement; meId: number; action?: ReactNode }) {
   const name = (u: User, marked: boolean) => (
     <span className={`ellipsis ${marked ? 'marked' : ''}`}>{marked ? '🟢' : ''}{who(u, meId)}</span>
   );
   return (
     <div className="settle-row">
-      {num !== undefined && <span className="num tabular">{num}.</span>}
       {name(s.from, s.is_paid)}
       <span className="arrow">→</span>
       {name(s.to, s.is_received)}

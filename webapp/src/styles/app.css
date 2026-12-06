@@ -398,7 +398,6 @@ button.list-row:active { background: var(--bg-elevated); }
 .settle-row .arrow { color: var(--text-hint); }
 .settle-row .marked { color: var(--status-success); }
 .settle-row .amt { margin-left: auto; font-weight: 700; }
-.settle-row .num { color: var(--text-hint); font-weight: 500; flex: none; }
 .settle-row .btn-sm { flex: none; height: 30px; padding: 0 10px; font-size: 13px; }
 .podium { display: grid; grid-template-columns: 1fr 1.1fr 1fr; align-items: end; gap: 8px; text-align: center; }
 .podium .col { background: var(--bg-surface); border-radius: var(--radius-lg); padding: 12px 6px; }
