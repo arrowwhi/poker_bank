@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -63,8 +62,13 @@ func (mapPlayers) Upsert(context.Context, *domain.Player) error { return nil }
 func (m mapPlayers) GetByID(_ context.Context, id int64) (*domain.Player, error) {
 	return m[id], nil
 }
-func (mapPlayers) GetByUsername(context.Context, string) (*domain.Player, error) {
-	return nil, nil
+func (m mapPlayers) GetByUsername(_ context.Context, username string) (*domain.Player, error) {
+	for _, p := range m {
+		if p.Username == username {
+			return p, nil
+		}
+	}
+	return nil, service.ErrNotFound
 }
 
 // План переводов: игрок без username — ссылка на профиль, с username — @ник,
@@ -104,21 +108,9 @@ func (noTopics) Delete(context.Context, int64) error                   { return 
 // с неповреждённой ссылкой на профиль.
 func TestAnnounceKeepsMention(t *testing.T) {
 	api := &fakeBotAPI{}
-	srv := httptest.NewServer(api)
-	defer srv.Close()
-
-	cfg := tg.DefaultConfig("123:TEST")
-	cfg.API.BaseURL = srv.URL
-	cfg.Mode = "polling"
-	cfg.SetCommands = false
-	bot, err := tg.New(cfg)
-	if err != nil {
-		t.Fatalf("new bot: %v", err)
-	}
-
 	players := mapPlayers{1: {TelegramUserID: 1, DisplayName: "Евгений"}}
 	h := NewHandler(tgforum.NewTracker(), nil, service.NewPlayerService(players), nil, nil, noTopics{})
-	h.Register(bot)
+	newTestBot(t, api, h)
 
 	ctx := context.Background()
 	h.Announce(ctx, -100, "🎩 Роль дилера передана "+h.PlayerName(ctx, 1)+".")
