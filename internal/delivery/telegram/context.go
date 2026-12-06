@@ -73,8 +73,13 @@ func (c *Context) Send(text string, markup ...*Markup) error {
 	return err
 }
 
+// request собирает sendMessage. Все тексты бота — HTML (parse_mode=HTML): имена игроков
+// без username — ссылки на профиль (names.go), а `<`, `>`, `&` в остальном тексте
+// должны быть экранированы.
 func (c *Context) request(text string, markup []*Markup) tgforum.SendRequest {
-	req := tgforum.SendRequest{ChatID: c.Chat().ID, Text: text, MessageThreadID: c.ThreadID()}
+	req := tgforum.SendRequest{
+		ChatID: c.Chat().ID, Text: text, ParseMode: tg.ParseModeHTML, MessageThreadID: c.ThreadID(),
+	}
 	if len(markup) > 0 && markup[0] != nil {
 		req.ReplyMarkup = markup[0]
 	}
@@ -82,17 +87,17 @@ func (c *Context) request(text string, markup []*Markup) tgforum.SendRequest {
 	return req
 }
 
-// Edit меняет сообщение с нажатой кнопкой; без markup клавиатура убирается.
+// Edit меняет сообщение с нажатой кнопкой (текст — HTML); без markup клавиатура убирается.
 func (c *Context) Edit(text string, markup ...*Markup) error {
 	var m *Markup
 	if len(markup) > 0 {
 		m = markup[0]
 	}
 
-	return c.Context.Edit(text, m, "")
+	return c.Context.Edit(text, m, tg.ParseModeHTML)
 }
 
-// Respond отвечает на нажатие кнопки.
+// Respond отвечает на нажатие кнопки. Разметки во всплывающем ответе нет — только текст.
 func (c *Context) Respond(resp ...*CallbackResponse) error {
 	if len(resp) == 0 || resp[0] == nil {
 		return c.Answer("", false)
