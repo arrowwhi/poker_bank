@@ -34,9 +34,13 @@ export function Profile({ userId, chatId: initialChat }: { userId?: number; chat
     if (marking !== null) return;
     setMarking(d.id);
     try {
-      await api.toggleSettlement(d.game_id, d.id);
+      // Явно «отметить»: если перевод уже отмечен в чате или на экране итогов, повтор ничего не снимет.
+      const game = await api.setSettlementMark(d.game_id, d.id, true);
+      const upd = game.settlements?.find((x) => x.id === d.id);
+      const out = upd ? upd.from.id === me.user.id : d.direction === 'out';
+      const marked = upd ? (out ? upd.is_paid : upd.is_received) : true;
       haptic.success();
-      toast(d.direction === 'out' ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено', 'success');
+      toast(marked ? (out ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено') : 'Отметка не поставлена', marked ? 'success' : 'danger');
       await st.reload();
     } catch (e) {
       haptic.error();

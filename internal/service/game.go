@@ -152,32 +152,38 @@ func (s *GameService) MarkSettlementsByPlayer(ctx context.Context, g *domain.Gam
 	return ErrNotInSettlements
 }
 
-// ToggleSettlement — кнопка одного перевода: ставит или снимает отметку игрока на
+// SetSettlementMark — кнопка одного перевода: ставит или снимает отметку игрока на
 // переводе settlementID завершённой игры g (отправитель — «оплатил», получатель —
-// «получил»). Возвращает true, если отметка поставлена, false — если снята. Ошибки:
-// ErrGameNotFinished, ErrSettlementNotFound, ErrNotYourSettlement, ErrSettlementClosed.
-func (s *GameService) ToggleSettlement(ctx context.Context, g *domain.Game, settlementID, tgID int64) (bool, error) {
+// «получил»). want == nil — переключить (кнопка в чате), иначе установить желаемое
+// состояние: повтор не меняет ничего (Mini App). Возвращает состояние отметки после
+// операции и признак изменения. Ошибки: ErrGameNotFinished, ErrSettlementNotFound,
+// ErrNotYourSettlement, ErrSettlementClosed (снять отметку с закрытого перевода).
+func (s *GameService) SetSettlementMark(ctx context.Context, g *domain.Game, settlementID, tgID int64, want *bool) (marked, changed bool, err error) {
 	if g.Status != domain.GameStatusFinished {
-		return false, ErrGameNotFinished
+		return false, false, ErrGameNotFinished
 	}
-	res, err := s.settlements.ToggleOne(ctx, g.ID, settlementID, tgID)
+	res, err := s.settlements.MarkOne(ctx, g.ID, settlementID, tgID, want)
 	if errors.Is(err, infrapg.ErrNoRows) {
-		return false, ErrSettlementNotFound
+		return false, false, ErrSettlementNotFound
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	switch res {
 	case domain.SettlementMarked:
-		return true, nil
+		return true, true, nil
 	case domain.SettlementUnmarked:
-		return false, nil
+		return false, true, nil
+	case domain.SettlementAlreadyMarked:
+		return true, false, nil
+	case domain.SettlementAlreadyUnmarked:
+		return false, false, nil
 	case domain.SettlementNotYours:
-		return false, ErrNotYourSettlement
+		return false, false, ErrNotYourSettlement
 	case domain.SettlementClosed:
-		return false, ErrSettlementClosed
+		return false, false, ErrSettlementClosed
 	}
-	return false, fmt.Errorf("toggle settlement: unexpected result %d", res)
+	return false, false, fmt.Errorf("mark settlement: unexpected result %d", res)
 }
 
 // GetGame retrieves a game by its primary key.

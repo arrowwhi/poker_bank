@@ -45,7 +45,7 @@ func seedSettlements(t *testing.T, pool *infrapg.Pool, chatID int64, players []i
 	return gameID, stored
 }
 
-func TestSettlementToggleOne(t *testing.T) {
+func TestSettlementMarkOne(t *testing.T) {
 	pool := pgtest.Pool(t)
 	ctx := context.Background()
 	repo := postgres.NewSettlementRepo(pool)
@@ -76,9 +76,9 @@ func TestSettlementToggleOne(t *testing.T) {
 		t.Fatalf("settlement %d not found", id)
 		return domain.Settlement{}
 	}
-	toggle := func(id, player int64, want domain.SettlementToggle) {
+	toggle := func(id, player int64, want domain.SettlementMark) {
 		t.Helper()
-		got, err := repo.ToggleOne(ctx, gameID, id, player)
+		got, err := repo.MarkOne(ctx, gameID, id, player, nil)
 		if err != nil {
 			t.Fatalf("toggle %d by %d: %v", id, player, err)
 		}
@@ -107,11 +107,39 @@ func TestSettlementToggleOne(t *testing.T) {
 		t.Fatalf("после снятия получения: %+v", s)
 	}
 
-	// Перевод, отмеченный обеими сторонами, закрыт и не меняется.
+	// Явное желаемое состояние: идемпотентно.
+	set := func(id, player int64, marked bool, want domain.SettlementMark) {
+		t.Helper()
+		got, err := repo.MarkOne(ctx, gameID, id, player, &marked)
+		if err != nil {
+			t.Fatalf("set %d by %d to %v: %v", id, player, marked, err)
+		}
+		if got != want {
+			t.Fatalf("set %d by %d to %v = %v, want %v", id, player, marked, got, want)
+		}
+	}
+	set(ab, alice, false, domain.SettlementAlreadyUnmarked)
+	set(ab, alice, true, domain.SettlementMarked)
+	paidAt := get(ab).PaidAt
+	set(ab, alice, true, domain.SettlementAlreadyMarked)
+	if s := get(ab); !s.IsPaid || s.PaidAt == nil || !s.PaidAt.Equal(*paidAt) {
+		t.Fatalf("повторная отметка изменила перевод: %+v", s)
+	}
+	set(ab, alice, false, domain.SettlementUnmarked)
+	if s := get(ab); s.IsPaid || s.PaidAt != nil {
+		t.Fatalf("после снятия: %+v", s)
+	}
+
+	// Перевод, отмеченный обеими сторонами, закрыт: переключить и снять нельзя,
+	// marked=true — успех без изменений.
 	toggle(ab, alice, domain.SettlementMarked)
 	toggle(ab, bob, domain.SettlementMarked)
 	toggle(ab, alice, domain.SettlementClosed)
 	toggle(ab, bob, domain.SettlementClosed)
+	set(ab, alice, false, domain.SettlementClosed)
+	set(ab, bob, false, domain.SettlementClosed)
+	set(ab, alice, true, domain.SettlementAlreadyMarked)
+	set(ab, bob, true, domain.SettlementAlreadyMarked)
 	if s := get(ab); !s.IsPaid || !s.IsReceived {
 		t.Fatalf("закрытый перевод изменился: %+v", s)
 	}
@@ -119,13 +147,14 @@ func TestSettlementToggleOne(t *testing.T) {
 	// Чужой перевод.
 	toggle(cb, alice, domain.SettlementNotYours)
 	toggle(cb, stranger, domain.SettlementNotYours)
+	set(cb, alice, true, domain.SettlementNotYours)
 	if s := get(cb); s.IsPaid || s.IsReceived {
 		t.Fatalf("чужой перевод изменился: %+v", s)
 	}
 
 	// Перевод другой игры и несуществующий id — ErrNoRows.
 	for _, id := range []int64{other[0].ID, 1 << 40} {
-		if _, err := repo.ToggleOne(ctx, gameID, id, alice); !errors.Is(err, infrapg.ErrNoRows) {
+		if _, err := repo.MarkOne(ctx, gameID, id, alice, nil); !errors.Is(err, infrapg.ErrNoRows) {
 			t.Errorf("toggle %d: err = %v, want ErrNoRows", id, err)
 		}
 	}

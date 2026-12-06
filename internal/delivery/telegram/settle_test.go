@@ -93,10 +93,10 @@ func TestSettleMarkupWide(t *testing.T) {
 	if len(rows[0]) != 1 || len(rows[1]) != 1 {
 		t.Fatalf("широкие кнопки — по одной в строке: %+v", rows)
 	}
-	if got, want := rows[0][0].Text, "1 · 🟢Евгений → @zakhaarovv · 500₽"; got != want {
+	if got, want := rows[0][0].Text, "№1 · 🟢Евгений → @zakhaarovv · 500₽"; got != want {
 		t.Errorf("кнопка 1: %q, want %q", got, want)
 	}
-	if got, want := rows[1][0].Text, "3 · Очень Длинн… → 🟢Евгений · 200₽"; got != want {
+	if got, want := rows[1][0].Text, "№3 · Очень Длинн… → 🟢Евгений · 200₽"; got != want {
 		t.Errorf("кнопка 3: %q, want %q", got, want)
 	}
 	want := []string{"settle:7:11", "settle:7:13", "settle:7", "url:https://t.me/bot/app?startapp=g7"}
@@ -113,7 +113,8 @@ func TestSettleMarkupWide(t *testing.T) {
 	}
 }
 
-// Больше шести открытых переводов — короткие кнопки «№N · сумма» по две в строке.
+// Больше шести открытых переводов — короткие кнопки «№N · сумма» по две в строке,
+// 🟢 — если одна сторона уже отметилась.
 func TestSettleMarkupCompact(t *testing.T) {
 	h := settleHandler(false)
 	var ss []domain.Settlement
@@ -121,6 +122,7 @@ func TestSettleMarkupCompact(t *testing.T) {
 		ss = append(ss, domain.Settlement{ID: int64(100 + i), FromTgID: 1, ToTgID: 2, AmountRub: i * 100})
 	}
 	ss[1].IsPaid, ss[1].IsReceived = true, true // №2 закрыт — 7 открытых
+	ss[2].IsReceived = true                     // №3 отмечен получателем
 	m := h.settleMarkup(context.Background(), 7, ss)
 	if m == nil {
 		t.Fatal("клавиатура nil")
@@ -135,7 +137,7 @@ func TestSettleMarkupCompact(t *testing.T) {
 			t.Errorf("строка %d: %d кнопок, want %d", i, len(rows[i]), n)
 		}
 	}
-	if rows[0][0].Text != "№1 · 100₽" || rows[0][1].Text != "№3 · 300₽" || rows[3][0].Text != "№8 · 800₽" {
+	if rows[0][0].Text != "№1 · 100₽" || rows[0][1].Text != "№3 · 🟢 · 300₽" || rows[3][0].Text != "№8 · 800₽" {
 		t.Errorf("подписи: %+v", rows)
 	}
 	if rows[0][1].CallbackData != "settle:7:103" || rows[4][0].CallbackData != "settle:7" {
@@ -158,11 +160,11 @@ func TestSettleMarkupAllClosed(t *testing.T) {
 // toggleRepo — переводы игры 3 для проверки кнопки одного перевода.
 type toggleRepo struct {
 	interfaces.SettlementRepository
-	res domain.SettlementToggle
+	res domain.SettlementMark
 	err error
 }
 
-func (r toggleRepo) ToggleOne(context.Context, int64, int64, int64) (domain.SettlementToggle, error) {
+func (r toggleRepo) MarkOne(context.Context, int64, int64, int64, *bool) (domain.SettlementMark, error) {
 	return r.res, r.err
 }
 func (toggleRepo) MarkByPlayer(context.Context, int64, int64) (int64, error) { return 0, nil }

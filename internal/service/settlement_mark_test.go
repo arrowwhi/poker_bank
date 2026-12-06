@@ -46,27 +46,30 @@ func (m *memSettleRows) MarkByPlayer(_ context.Context, gameID, tgID int64) (int
 	return changed, nil
 }
 
-func (m *memSettleRows) ToggleOne(_ context.Context, gameID, id, tgID int64) (domain.SettlementToggle, error) {
+func (m *memSettleRows) MarkOne(_ context.Context, gameID, id, tgID int64, want *bool) (domain.SettlementMark, error) {
 	for i := range m.rows {
 		s := &m.rows[i]
 		if s.ID != id || s.GameID != gameID {
 			continue
 		}
-		switch {
-		case s.FromTgID != tgID && s.ToTgID != tgID:
+		if s.FromTgID != tgID && s.ToTgID != tgID {
 			return domain.SettlementNotYours, nil
+		}
+		flag := &s.IsReceived
+		if s.FromTgID == tgID {
+			flag = &s.IsPaid
+		}
+		switch {
+		case want != nil && *want == *flag && *flag:
+			return domain.SettlementAlreadyMarked, nil
+		case want != nil && *want == *flag:
+			return domain.SettlementAlreadyUnmarked, nil
 		case s.Closed():
 			return domain.SettlementClosed, nil
-		case s.FromTgID == tgID:
-			s.IsPaid = !s.IsPaid
-			if s.IsPaid {
-				return domain.SettlementMarked, nil
-			}
-		default:
-			s.IsReceived = !s.IsReceived
-			if s.IsReceived {
-				return domain.SettlementMarked, nil
-			}
+		}
+		*flag = !*flag
+		if *flag {
+			return domain.SettlementMarked, nil
 		}
 		return domain.SettlementUnmarked, nil
 	}
@@ -94,35 +97,42 @@ func finishedGame(id int64) *domain.Game {
 	return &domain.Game{ID: id, Status: domain.GameStatusFinished}
 }
 
-func TestToggleSettlement(t *testing.T) {
+func TestSetSettlementMark(t *testing.T) {
 	ctx := context.Background()
 	s, repo := newSettleService()
 	g := finishedGame(settleGame)
+	yes, no := true, false
 
 	steps := []struct {
-		name       string
-		id, player int64
-		marked     bool
-		err        error
+		name            string
+		id, player      int64
+		want            *bool
+		marked, changed bool
+		err             error
 	}{
-		{"отправитель отмечает", 11, alice, true, nil},
-		{"отправитель снимает", 11, alice, false, nil},
-		{"отправитель снова отмечает", 11, alice, true, nil},
-		{"получатель отмечает — перевод закрыт", 11, bob, true, nil},
-		{"закрытый не снимается получателем", 11, bob, false, ErrSettlementClosed},
-		{"закрытый не снимается отправителем", 11, alice, false, ErrSettlementClosed},
-		{"чужой перевод", 12, alice, false, ErrNotYourSettlement},
-		{"посторонний", 12, stranger, false, ErrNotYourSettlement},
-		{"перевод другой игры", 21, alice, false, ErrSettlementNotFound},
-		{"несуществующий перевод", 999, alice, false, ErrSettlementNotFound},
+		{"отправитель отмечает", 11, alice, nil, true, true, nil},
+		{"отправитель снимает", 11, alice, nil, false, true, nil},
+		{"снять неотмеченный — без изменений", 11, alice, &no, false, false, nil},
+		{"явная отметка", 11, alice, &yes, true, true, nil},
+		{"повторная явная отметка — без изменений", 11, alice, &yes, true, false, nil},
+		{"получатель отмечает — перевод закрыт", 11, bob, nil, true, true, nil},
+		{"закрытый не переключается получателем", 11, bob, nil, false, false, ErrSettlementClosed},
+		{"закрытый не переключается отправителем", 11, alice, nil, false, false, ErrSettlementClosed},
+		{"закрытый не снимается явно", 11, alice, &no, false, false, ErrSettlementClosed},
+		{"явная отметка закрытого — без изменений", 11, bob, &yes, true, false, nil},
+		{"чужой перевод", 12, alice, nil, false, false, ErrNotYourSettlement},
+		{"чужой перевод явно", 12, alice, &yes, false, false, ErrNotYourSettlement},
+		{"посторонний", 12, stranger, nil, false, false, ErrNotYourSettlement},
+		{"перевод другой игры", 21, alice, nil, false, false, ErrSettlementNotFound},
+		{"несуществующий перевод", 999, alice, &yes, false, false, ErrSettlementNotFound},
 	}
 	for _, st := range steps {
-		marked, err := s.ToggleSettlement(ctx, g, st.id, st.player)
+		marked, changed, err := s.SetSettlementMark(ctx, g, st.id, st.player, st.want)
 		if !errors.Is(err, st.err) || (st.err == nil && err != nil) {
 			t.Fatalf("%s: err = %v, want %v", st.name, err, st.err)
 		}
-		if marked != st.marked {
-			t.Fatalf("%s: marked = %v, want %v", st.name, marked, st.marked)
+		if marked != st.marked || changed != st.changed {
+			t.Fatalf("%s: marked, changed = %v, %v, want %v, %v", st.name, marked, changed, st.marked, st.changed)
 		}
 	}
 	if r := repo.rows[0]; !r.IsPaid || !r.IsReceived {
@@ -132,7 +142,8 @@ func TestToggleSettlement(t *testing.T) {
 		t.Errorf("перевод 12 не должен меняться: %+v", r)
 	}
 
-	if _, err := s.ToggleSettlement(ctx, &domain.Game{ID: settleGame, Status: domain.GameStatusActive}, 12, carol); !errors.Is(err, ErrGameNotFinished) {
+	active := &domain.Game{ID: settleGame, Status: domain.GameStatusActive}
+	if _, _, err := s.SetSettlementMark(ctx, active, 12, carol, &yes); !errors.Is(err, ErrGameNotFinished) {
 		t.Errorf("активная игра: err = %v, want ErrGameNotFinished", err)
 	}
 }
@@ -159,7 +170,7 @@ func TestMarkSettlementsByPlayer(t *testing.T) {
 	}
 
 	// Общая кнопка ничего не снимает: снятая через кнопку перевода отметка ставится обратно.
-	if _, err := s.ToggleSettlement(ctx, g, 12, bob); err != nil {
+	if _, _, err := s.SetSettlementMark(ctx, g, 12, bob, nil); err != nil {
 		t.Fatalf("снятие: %v", err)
 	}
 	if err := s.MarkSettlementsByPlayer(ctx, g, bob); err != nil || !repo.rows[1].IsReceived {

@@ -94,10 +94,11 @@ type SettlementRepository interface {
 	// MarkByPlayer marks every unpaid outgoing settlement of the player as paid and
 	// every unreceived incoming one as received. Returns the number of changed rows.
 	MarkByPlayer(ctx context.Context, gameID, tgID int64) (int64, error)
-	// ToggleOne ставит или снимает отметку игрока на одном переводе игры (отправитель —
-	// «оплатил», получатель — «получил»). Закрытый перевод не меняется. Перевода нет в
-	// игре — ошибка, оборачивающая infrapg.ErrNoRows.
-	ToggleOne(ctx context.Context, gameID, settlementID, tgID int64) (domain.SettlementToggle, error)
+	// MarkOne ставит или снимает отметку игрока на одном переводе игры (отправитель —
+	// «оплатил», получатель — «получил»): want == nil — переключить, иначе установить
+	// (идемпотентно). Снять отметку с закрытого перевода нельзя. Перевода нет в игре —
+	// ошибка, оборачивающая infrapg.ErrNoRows.
+	MarkOne(ctx context.Context, gameID, settlementID, tgID int64, want *bool) (domain.SettlementMark, error)
 	ListOpenByPlayer(ctx context.Context, tgID int64) ([]domain.Settlement, error)
 }
 

@@ -66,7 +66,7 @@ func (a *api) routes(r chi.Router) {
 	r.Post("/games/{id}/cancel", a.cancelGame)
 	r.Post("/games/{id}/transfer_dealer", a.transferDealer)
 	r.Post("/games/{id}/settle", a.settle)
-	r.Post("/games/{id}/settlements/{sid}/mark", a.toggleSettlement)
+	r.Post("/games/{id}/settlements/{sid}/mark", a.markSettlement)
 
 	r.Get("/stats/me", a.myStats)
 	r.Get("/stats/users/{userID}", a.userStats)
@@ -794,9 +794,16 @@ func (a *api) settle(w http.ResponseWriter, r *http.Request) {
 	a.respondGame(w, r, g.ID)
 }
 
-// toggleSettlement ставит или снимает отметку вызывающего на одном переводе: отправитель —
-// «оплатил», получатель — «получил». Закрытый перевод (оплачен и получен) не меняется.
-func (a *api) toggleSettlement(w http.ResponseWriter, r *http.Request) {
+// markSettlementReq — тело POST /settlements/{sid}/mark. Marked — желаемое состояние своей
+// отметки; без поля (или без тела) отметка переключается.
+type markSettlementReq struct {
+	Marked *bool `json:"marked"`
+}
+
+// markSettlement ставит или снимает отметку вызывающего на одном переводе: отправитель —
+// «оплатил», получатель — «получил». С полем marked операция идемпотентна; без него —
+// переключение. Снять отметку с закрытого перевода (оплачен и получен) нельзя.
+func (a *api) markSettlement(w http.ResponseWriter, r *http.Request) {
 	g, err := a.game(r)
 	if err != nil {
 		a.fail(w, r, err)
@@ -807,12 +814,20 @@ func (a *api) toggleSettlement(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	if _, err := a.games.ToggleSettlement(ctx, g, sid, me(r)); err != nil {
+	var req markSettlementReq
+	if err := decode(r, &req); err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	a.notifier.SettlementsChanged(ctx, g)
+	ctx := r.Context()
+	_, changed, err := a.games.SetSettlementMark(ctx, g, sid, me(r), req.Marked)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if changed {
+		a.notifier.SettlementsChanged(ctx, g)
+	}
 	a.respondGame(w, r, g.ID)
 }
 

@@ -15,17 +15,21 @@ type Settlement struct {
 	ReceivedAt *time.Time
 }
 
-// SettlementToggle — итог переключения отметки игрока на одном переводе.
-type SettlementToggle int
+// SettlementMark — итог установки или переключения отметки игрока на одном переводе.
+type SettlementMark int
 
 const (
 	// SettlementMarked — отметка поставлена («оплатил» или «получил»).
-	SettlementMarked SettlementToggle = iota + 1
+	SettlementMarked SettlementMark = iota + 1
 	// SettlementUnmarked — отметка снята.
 	SettlementUnmarked
+	// SettlementAlreadyMarked — отметка уже стояла, ничего не изменилось.
+	SettlementAlreadyMarked
+	// SettlementAlreadyUnmarked — отметки уже не было, ничего не изменилось.
+	SettlementAlreadyUnmarked
 	// SettlementNotYours — игрок не отправитель и не получатель перевода.
 	SettlementNotYours
-	// SettlementClosed — перевод отмечен обеими сторонами, менять его нельзя.
+	// SettlementClosed — перевод отмечен обеими сторонами, снять отметку нельзя.
 	SettlementClosed
 )
 

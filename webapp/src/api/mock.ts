@@ -567,20 +567,22 @@ export class MockApi implements BankirApi {
     return this.detail(g);
   }
 
-  async toggleSettlement(id: number, sid: number) {
+  async setSettlementMark(id: number, sid: number, marked: boolean) {
     await delay();
     const g = this.game(id);
     if (g.status !== 'finished') fail(409, 'not_finished', 'Игра ещё не завершена');
     const s = (g.settlements ?? []).find((x) => x.id === sid) ?? fail(404, 'settlement_not_found', 'Перевод не найден');
     if (s.from.id !== ME && s.to.id !== ME) fail(403, 'not_your_settlement', 'Это не ваш перевод');
+    const sender = s.from.id === ME;
+    if ((sender ? s.is_paid : s.is_received) === marked) return this.detail(g); // уже в нужном состоянии
     if (s.is_paid && s.is_received) fail(409, 'settlement_closed', 'Перевод уже закрыт');
-    const now = iso(Date.now());
-    if (s.from.id === ME) {
-      s.is_paid = !s.is_paid;
-      s.paid_at = s.is_paid ? now : null;
+    const at = marked ? iso(Date.now()) : null;
+    if (sender) {
+      s.is_paid = marked;
+      s.paid_at = at;
     } else {
-      s.is_received = !s.is_received;
-      s.received_at = s.is_received ? now : null;
+      s.is_received = marked;
+      s.received_at = at;
     }
     return this.detail(g);
   }

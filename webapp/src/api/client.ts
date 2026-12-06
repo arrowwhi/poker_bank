@@ -99,10 +99,11 @@ export interface BankirApi {
   /** POST /api/games/:id/settle — общая кнопка «Я оплатил / получил»: отмечает все свои переводы */
   settle(gameId: number): Promise<GameDetail>;
   /**
-   * POST /api/games/:id/settlements/:sid/mark — ставит или снимает свою отметку на одном переводе
-   * (отправитель — «оплатил», получатель — «получил»). Закрытый перевод не меняется (409 settlement_closed).
+   * POST /api/games/:id/settlements/:sid/mark { marked } — ставит (true) или снимает (false) свою отметку
+   * на одном переводе (отправитель — «оплатил», получатель — «получил»). Идемпотентно: уже в нужном
+   * состоянии — успех без изменений. Снять отметку с закрытого перевода нельзя (409 settlement_closed).
    */
-  toggleSettlement(gameId: number, settlementId: number): Promise<GameDetail>;
+  setSettlementMark(gameId: number, settlementId: number, marked: boolean): Promise<GameDetail>;
 
   // ── статистика ──
   /** GET /api/stats/me?chat_id= */

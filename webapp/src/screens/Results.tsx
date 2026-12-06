@@ -16,6 +16,7 @@ export function Results({ id }: { id: number }) {
   const toast = useToast();
   const g = useAsync(() => api.getGame(id), [id], 8000);
   const [busy, setBusy] = useState(false);
+  const [toggling, setToggling] = useState<number | null>(null);
   const game = g.data;
 
   const settlements = game?.settlements ?? [];
@@ -25,6 +26,7 @@ export function Results({ id }: { id: number }) {
   const myDone = mine.every((s) => (s.from.id === meId ? s.is_paid : s.is_received));
 
   const settle = async () => {
+    if (busy || toggling !== null) return;
     setBusy(true);
     try {
       g.set(await api.settle(id));
@@ -39,17 +41,18 @@ export function Results({ id }: { id: number }) {
   };
 
   // Кнопка у своего незакрытого перевода: ставит или снимает свою отметку на нём одном.
-  const [toggling, setToggling] = useState<number | null>(null);
-  const toggle = async (s: Settlement) => {
-    if (toggling !== null) return;
+  // Отправляется желаемое состояние, а не «переключить»: тап по устаревшему экрану не снимет уже поставленную отметку.
+  const toggle = async (s: Settlement, marked: boolean) => {
+    if (busy || toggling !== null) return;
     setToggling(s.id);
     try {
-      const next = await api.toggleSettlement(id, s.id);
+      const next = await api.setSettlementMark(id, s.id, marked);
       g.set(next);
       const upd = next.settlements?.find((x) => x.id === s.id);
-      const marked = upd ? (upd.from.id === meId ? upd.is_paid : upd.is_received) : true;
+      const out = upd?.from.id === meId;
+      const now = upd ? (out ? upd.is_paid : upd.is_received) : marked;
       haptic.success();
-      toast(marked ? (s.from.id === meId ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено') : 'Отметка снята', marked ? 'success' : 'info');
+      toast(now ? (out ? '🟢 Отмечено: оплачено' : '🟢 Отмечено: получено') : 'Отметка снята', now ? 'success' : 'info');
     } catch (e) {
       haptic.error();
       toast(e instanceof ApiError ? e.message : 'Ошибка', 'danger');
@@ -65,7 +68,7 @@ export function Results({ id }: { id: number }) {
     const marked = out ? s.is_paid : s.is_received;
     const cls = marked ? 'btn-neutral' : out ? 'btn-accent' : 'btn-soft';
     return (
-      <button className={`btn btn-sm ${cls}`} disabled={toggling !== null || busy} onClick={() => toggle(s)}>
+      <button className={`btn btn-sm ${cls}`} disabled={toggling !== null || busy} onClick={() => toggle(s, !marked)}>
         {marked ? 'Отменить' : out ? 'Я оплатил' : 'Я получил'}
       </button>
     );
@@ -74,7 +77,7 @@ export function Results({ id }: { id: number }) {
   useMainButton(!game || allClosed || !settlements.length ? null :
     !mine.length ? { text: 'Вас нет в переводах', disabled: true, onClick: () => {} } :
     myDone ? { text: '🟢 Вы отметились', disabled: true, onClick: () => {} } :
-    { text: '✅ Я оплатил / получил', progress: busy, onClick: settle });
+    { text: '✅ Я оплатил / получил', progress: busy, disabled: toggling !== null, onClick: settle });
 
   if (g.error && !game) return <ErrorState error={g.error} onRetry={g.reload} />;
   if (!game) return <Loading />;

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,11 +24,21 @@ import (
 
 func postAs(t *testing.T, h http.Handler, userID int64, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	return postJSONAs(t, h, userID, path, "")
+}
+
+// postJSONAs — POST с телом body (пустая строка — без тела).
+func postJSONAs(t *testing.T, h http.Handler, userID int64, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	auth := sign(t, url.Values{
 		"auth_date": {strconv.FormatInt(time.Now().Unix(), 10)},
 		"user":      {`{"id":` + strconv.FormatInt(userID, 10) + `,"username":"player","first_name":"Player"}`},
 	})
-	r := httptest.NewRequest(http.MethodPost, path, nil)
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	r := httptest.NewRequest(http.MethodPost, path, rd)
 	r.Header.Set("Authorization", "tma "+auth)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -91,11 +104,21 @@ func decodeSettle(t *testing.T, w *httptest.ResponseRecorder) settleResp {
 	return out
 }
 
+// countingNotifier считает перерисовки плана переводов в чате.
+type countingNotifier struct {
+	stubNotifier
+	changed *atomic.Int32
+}
+
+func (n countingNotifier) SettlementsChanged(context.Context, *domain.Game) { n.changed.Add(1) }
+
 // POST /api/games/{id}/settlements/{sid}/mark — отметка и отмена своего флага на одном
-// переводе; ошибки на чужом, закрытом, несуществующем переводе и в незавершённой игре.
-func TestToggleSettlementEndpoint(t *testing.T) {
+// переводе (переключение без тела и явное состояние marked); ошибки на чужом, закрытом,
+// несуществующем переводе и в незавершённой игре.
+func TestMarkSettlementEndpoint(t *testing.T) {
 	pool := pgtest.Pool(t)
-	h := apiOnPool(pool)
+	redraws := &atomic.Int32{}
+	h := apiOnPoolWith(pool, countingNotifier{changed: redraws})
 
 	const (
 		chatID   int64 = -4000030
@@ -108,6 +131,16 @@ func TestToggleSettlementEndpoint(t *testing.T) {
 		[][3]int64{{alice, bob, 500}, {carol, bob, 300}})
 	mark := func(user, sid int64) *httptest.ResponseRecorder {
 		return postAs(t, h, user, fmt.Sprintf("/api/games/%d/settlements/%d/mark", gameID, sid))
+	}
+	set := func(user, sid int64, marked bool) *httptest.ResponseRecorder {
+		return postJSONAs(t, h, user, fmt.Sprintf("/api/games/%d/settlements/%d/mark", gameID, sid),
+			fmt.Sprintf(`{"marked":%v}`, marked))
+	}
+	expectRedraws := func(want int32) {
+		t.Helper()
+		if got := redraws.Swap(0); got != want {
+			t.Fatalf("перерисовок плана %d, want %d", got, want)
+		}
 	}
 	expect := func(w *httptest.ResponseRecorder, status int, code string) settleResp {
 		t.Helper()
@@ -132,7 +165,29 @@ func TestToggleSettlementEndpoint(t *testing.T) {
 		t.Fatalf("после отмены: %+v", out.Settlements)
 	}
 
+	expectRedraws(2)
+
+	// Явное состояние: снять неотмеченное и повторно отметить — без изменений и перерисовки.
+	out = expect(set(alice, ids[0], false), http.StatusOK, "")
+	if out.Settlements[0].IsPaid {
+		t.Fatalf("marked=false на неотмеченном: %+v", out.Settlements)
+	}
+	expectRedraws(0)
+	for i := 0; i < 2; i++ {
+		out = expect(set(alice, ids[0], true), http.StatusOK, "")
+		if !out.Settlements[0].IsPaid {
+			t.Fatalf("marked=true #%d: %+v", i+1, out.Settlements)
+		}
+	}
+	expectRedraws(1)
+	out = expect(set(alice, ids[0], false), http.StatusOK, "")
+	if out.Settlements[0].IsPaid {
+		t.Fatalf("marked=false: %+v", out.Settlements)
+	}
+	expectRedraws(1)
+
 	expect(mark(alice, ids[1]), http.StatusForbidden, "not_your_settlement")
+	expect(set(alice, ids[1], true), http.StatusForbidden, "not_your_settlement")
 	expect(mark(alice, 1<<40), http.StatusNotFound, "settlement_not_found")
 
 	// Обе стороны отметили — перевод закрыт.
@@ -143,6 +198,15 @@ func TestToggleSettlementEndpoint(t *testing.T) {
 	}
 	expect(mark(bob, ids[0]), http.StatusConflict, "settlement_closed")
 	expect(mark(alice, ids[0]), http.StatusConflict, "settlement_closed")
+	expect(set(alice, ids[0], false), http.StatusConflict, "settlement_closed")
+	redraws.Store(0)
+	out = expect(set(alice, ids[0], true), http.StatusOK, "")
+	if !out.Settlements[0].IsPaid || !out.Settlements[0].IsReceived {
+		t.Fatalf("marked=true на закрытом: %+v", out.Settlements)
+	}
+	expectRedraws(0)
+	expect(postJSONAs(t, h, alice, fmt.Sprintf("/api/games/%d/settlements/%d/mark", gameID, ids[0]), `{"marked":`),
+		http.StatusBadRequest, "bad_request")
 
 	// Перевод другой игры по пути этой игры не находится.
 	_, otherIDs := seedSettledGame(t, pool, chatID, []int64{alice, carol}, [][3]int64{{alice, carol, 100}})

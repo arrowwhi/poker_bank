@@ -72,13 +72,15 @@ func (r *SettlementRepo) MarkByPlayer(ctx context.Context, gameID, tgID int64) (
 	return changed, nil
 }
 
-// ToggleOne переключает отметку игрока tgID на одном переводе игры: отправитель
-// ставит или снимает «оплатил», получатель — «получил». Строка блокируется
-// (SELECT … FOR UPDATE), поэтому одновременные нажатия выполняются по очереди.
-// Перевод, отмеченный обеими сторонами, закрыт и не меняется. Если перевода с таким
-// id в игре нет — ошибка, оборачивающая infrapg.ErrNoRows.
-func (r *SettlementRepo) ToggleOne(ctx context.Context, gameID, settlementID, tgID int64) (domain.SettlementToggle, error) {
-	var res domain.SettlementToggle
+// MarkOne ставит или снимает отметку игрока tgID на одном переводе игры: отправитель —
+// «оплатил», получатель — «получил». want — желаемое состояние отметки: nil — переключить,
+// иначе установить (уже в нужном состоянии — SettlementAlreadyMarked/AlreadyUnmarked, без
+// записи). Строка блокируется (SELECT … FOR UPDATE), поэтому одновременные нажатия
+// выполняются по очереди. Перевод, отмеченный обеими сторонами, закрыт и не меняется:
+// снять отметку или переключить его нельзя (SettlementClosed), а want=true на нём — успех без
+// изменений. Если перевода с таким id в игре нет — ошибка, оборачивающая infrapg.ErrNoRows.
+func (r *SettlementRepo) MarkOne(ctx context.Context, gameID, settlementID, tgID int64, want *bool) (domain.SettlementMark, error) {
+	var res domain.SettlementMark
 	err := r.db.InTx(ctx, func(ctx context.Context) error {
 		var from, to int64
 		var paid, received bool
@@ -90,32 +92,41 @@ func (r *SettlementRepo) ToggleOne(ctx context.Context, gameID, settlementID, tg
 		if err != nil {
 			return fmt.Errorf("lock settlement: %w", err)
 		}
-
-		switch {
-		case from != tgID && to != tgID:
+		if from != tgID && to != tgID {
 			res = domain.SettlementNotYours
+			return nil
+		}
+
+		sender := from == tgID
+		cur := received
+		if sender {
+			cur = paid
+		}
+		switch {
+		case want != nil && *want == cur && cur:
+			res = domain.SettlementAlreadyMarked
+			return nil
+		case want != nil && *want == cur:
+			res = domain.SettlementAlreadyUnmarked
 			return nil
 		case paid && received:
 			res = domain.SettlementClosed
 			return nil
 		}
 
-		var query string
-		if from == tgID {
+		query := `UPDATE settlements
+			SET is_received = $2, received_at = CASE WHEN $2 THEN now() ELSE NULL END
+			WHERE id = $1`
+		if sender {
 			query = `UPDATE settlements
-				SET is_paid = NOT is_paid, paid_at = CASE WHEN is_paid THEN NULL ELSE now() END
-				WHERE id = $1 RETURNING is_paid`
-		} else {
-			query = `UPDATE settlements
-				SET is_received = NOT is_received, received_at = CASE WHEN is_received THEN NULL ELSE now() END
-				WHERE id = $1 RETURNING is_received`
+				SET is_paid = $2, paid_at = CASE WHEN $2 THEN now() ELSE NULL END
+				WHERE id = $1`
 		}
-		var marked bool
-		if err := r.db.QueryRow(ctx, query, settlementID).Scan(&marked); err != nil {
-			return fmt.Errorf("toggle settlement: %w", err)
+		if _, err := r.db.Exec(ctx, query, settlementID, !cur); err != nil {
+			return fmt.Errorf("mark settlement: %w", err)
 		}
 		res = domain.SettlementUnmarked
-		if marked {
+		if !cur {
 			res = domain.SettlementMarked
 		}
 		return nil
