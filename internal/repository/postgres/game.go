@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"time"
 
 	infrapg "github.com/arrowwhi/infrastructure/connections/postgres"
 
@@ -307,4 +308,40 @@ func (r *GameRepo) GetSettleMessageID(ctx context.Context, id int64) (*int64, er
 		return nil, fmt.Errorf("get settle message id: %w", err)
 	}
 	return msgID, nil
+}
+
+// ClaimSettleReminders отбирает завершённые игры, которым пора напомнить о незакрытых
+// переводах, и в том же UPDATE засчитывает напоминание (settle_reminded_at, settle_reminder_count).
+// Пора — если с окончания игры (или с прошлого напоминания) прошло больше interval и
+// напоминаний было меньше maxCount. Игры, завершённые давнее окна (maxCount+1)×interval, не
+// напоминаются вообще — иначе после деплоя напоминание ушло бы пачкой по всем старым играм.
+// Один атомарный запрос: после рестарта или при нескольких экземплярах бота одну и ту же
+// игру не заберут дважды.
+func (r *GameRepo) ClaimSettleReminders(ctx context.Context, interval time.Duration, maxCount int) ([]domain.SettleReminder, error) {
+	rows, err := r.db.Query(ctx, `
+		UPDATE games
+		SET settle_reminded_at = now(), settle_reminder_count = settle_reminder_count + 1
+		WHERE status = 'finished'
+		  AND settle_message_id IS NOT NULL
+		  AND settle_reminder_count < $1
+		  AND ended_at > now() - ($1 + 1) * $2::float8 * interval '1 second'
+		  AND COALESCE(settle_reminded_at, ended_at) < now() - $2::float8 * interval '1 second'
+		  AND EXISTS (SELECT 1 FROM settlements s
+		              WHERE s.game_id = games.id AND (NOT s.is_paid OR NOT s.is_received))
+		RETURNING id, chat_id, settle_message_id
+	`, maxCount, interval.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("claim settle reminders: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.SettleReminder
+	for rows.Next() {
+		var rem domain.SettleReminder
+		if err := rows.Scan(&rem.GameID, &rem.ChatID, &rem.SettleMessageID); err != nil {
+			return nil, fmt.Errorf("scan settle reminder: %w", err)
+		}
+		out = append(out, rem)
+	}
+	return out, rows.Err()
 }

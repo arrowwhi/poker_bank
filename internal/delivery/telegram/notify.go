@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/logger"
@@ -150,6 +151,91 @@ func (h *Handler) SettlementsChanged(ctx context.Context, g *domain.Game) {
 		return
 	}
 	h.editInChat(ctx, g.ChatID, *msgID, h.buildEndGameMessage(ctx, g.ID, g.BankDeltaRub, settlements), h.settleMarkup(ctx, g.ID, settlements))
+}
+
+// SettleReminder напоминает о незакрытых переводах завершённой игры ответом на сообщение
+// с планом переводов. Если ответить не вышло (например, сообщение удалено) — пишет то же
+// обычным сообщением в тот же топик. Если открытых переводов уже нет, ничего не шлёт.
+func (h *Handler) SettleReminder(ctx context.Context, r domain.SettleReminder) {
+	settlements, err := h.game.ListSettlements(ctx, r.GameID)
+	if err != nil {
+		logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Msg("settle reminder: list settlements")
+		return
+	}
+	lookup := func(tgID int64) *domain.Player {
+		p, _ := h.player.GetByID(ctx, tgID)
+		return p
+	}
+	text := settleReminderText(r.GameID, settlements, lookup, h.webAppLink("") != "")
+	if text == "" {
+		return
+	}
+
+	req := tgforum.SendRequest{
+		ChatID: r.ChatID, Text: text, ParseMode: tg.ParseModeHTML,
+		MessageThreadID: h.threadFor(ctx, r.ChatID), ReplyToMessageID: int(r.SettleMessageID),
+	}
+	if _, err = tgforum.Send(ctx, h.api, req); err == nil {
+		return
+	}
+	if !isReplyTargetNotFound(err) {
+		// Повтор при прочих ошибках (таймаут и т. п.) может задвоить напоминание.
+		logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).Msg("settle reminder: send")
+		return
+	}
+	logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).
+		Msg("settle reminder: settle message not found, sending without reply")
+	req.ReplyToMessageID = 0
+	if _, err = tgforum.Send(ctx, h.api, req); err != nil {
+		logger.Warn(ctx).Err(err).Int64("game_id", r.GameID).Int64("chat_id", r.ChatID).Msg("settle reminder: send")
+	}
+}
+
+// isReplyTargetNotFound — Telegram отказал, потому что сообщения, на которое отвечаем, нет
+// («message to be replied not found», «replied message not found»).
+func isReplyTargetNotFound(err error) bool {
+	var apiErr *tg.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	d := strings.ToLower(apiErr.Description)
+	return strings.Contains(d, "repl") && strings.Contains(d, "not found")
+}
+
+// settleReminderText — HTML-текст напоминания о незакрытых переводах; "" — если все закрыты.
+// Упоминается только тот, от кого ждут действия: отправитель неоплаченного перевода или
+// получатель оплаченного, но не подтверждённого. Второй участник перевода — простым именем,
+// без пинга. players возвращает игрока по id (nil — неизвестен).
+func settleReminderText(gameID int64, settlements []domain.Settlement, players func(int64) *domain.Player, withApp bool) string {
+	var unpaid, unreceived []string
+	for _, s := range settlements {
+		switch {
+		case !s.IsPaid:
+			unpaid = append(unpaid, fmt.Sprintf("• %s → %s: %d₽",
+				playerMention(players(s.FromTgID), s.FromTgID), playerPlainName(players(s.ToTgID), s.ToTgID), s.AmountRub))
+		case !s.IsReceived:
+			unreceived = append(unreceived, fmt.Sprintf("• %s ← %s: %d₽",
+				playerMention(players(s.ToTgID), s.ToTgID), playerPlainName(players(s.FromTgID), s.FromTgID), s.AmountRub))
+		}
+	}
+	if len(unpaid) == 0 && len(unreceived) == 0 {
+		return ""
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "⏰ Расчёты по игре #%d ещё не закрыты.\n", gameID)
+	if len(unpaid) > 0 {
+		sb.WriteString("\nНе отмечен перевод:\n" + strings.Join(unpaid, "\n") + "\n")
+	}
+	if len(unreceived) > 0 {
+		sb.WriteString("\nНе подтверждено получение:\n" + strings.Join(unreceived, "\n") + "\n")
+	}
+	if withApp {
+		sb.WriteString("\nОтметьте кнопкой под планом переводов или в приложении.")
+	} else {
+		sb.WriteString("\nОтметьте кнопкой под планом переводов.")
+	}
+	return sb.String()
 }
 
 // RequestApplied сообщает о действии, записанном без подтверждения (дилер сам себе).

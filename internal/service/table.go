@@ -758,6 +758,21 @@ func (s *GameService) SetSettleMessageID(ctx context.Context, gameID, messageID 
 	return s.games.SetSettleMessageID(ctx, gameID, messageID)
 }
 
+// ClaimSettleReminders отбирает завершённые игры, которым пора напомнить о незакрытых
+// переводах (не чаще раза в interval, не больше maxCount раз на игру), и засчитывает
+// им напоминание. Ошибка только логируется: джоб попробует снова на следующем тике.
+func (s *GameService) ClaimSettleReminders(ctx context.Context, interval time.Duration, maxCount int) []domain.SettleReminder {
+	due, err := s.games.ClaimSettleReminders(ctx, interval, maxCount)
+	if err != nil {
+		logger.Error(ctx).Err(err).Msg("claim settle reminders")
+		return nil
+	}
+	if len(due) > 0 {
+		logger.Info(ctx).Int("count", len(due)).Msg("settle reminders due")
+	}
+	return due
+}
+
 // SetPendingMessageID запоминает сообщение с кнопками запроса.
 func (s *GameService) SetPendingMessageID(ctx context.Context, paID, messageID int64) error {
 	return s.pending.SetMessageID(ctx, paID, messageID)

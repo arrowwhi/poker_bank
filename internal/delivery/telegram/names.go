@@ -32,6 +32,21 @@ func playerMention(p *domain.Player, fallbackID int64) string {
 	return fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, id, html.EscapeString(name))
 }
 
+// playerPlainName — имя игрока без упоминания: экранированный display name, иначе
+// username без «@», иначе id<N>. Такое имя не пингует игрока и не ссылается на профиль.
+func playerPlainName(p *domain.Player, fallbackID int64) string {
+	if p == nil {
+		return fmt.Sprintf("id%d", fallbackID)
+	}
+	if name := strings.TrimSpace(p.DisplayName); name != "" {
+		return html.EscapeString(name)
+	}
+	if p.Username != "" {
+		return html.EscapeString(p.Username)
+	}
+	return fmt.Sprintf("id%d", playerID(p, fallbackID))
+}
+
 // userMention — playerMention для отправителя обновления.
 func userMention(u *tg.User, fallbackID int64) string {
 	return playerMention(userPlayer(u), fallbackID)
