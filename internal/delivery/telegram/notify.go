@@ -117,14 +117,14 @@ func (h *Handler) Announce(ctx context.Context, chatID int64, text string) {
 	}
 }
 
-// GameFinished публикует итоги с кнопкой «Я оплатил / получил» и запоминает сообщение.
+// GameFinished публикует итоги с кнопками отметки переводов и запоминает сообщение.
 func (h *Handler) GameFinished(ctx context.Context, g *domain.Game, res *service.EndResult) {
 	h.RequestsClosed(ctx, res.CancelledPending)
 	if res.Cancelled {
 		h.Announce(ctx, g.ChatID, emptyGameCancelledText(g.ID))
 		return
 	}
-	m, err := h.sendToChat(ctx, g.ChatID, h.buildEndGameMessage(ctx, g.ID, res.BankRub, res.Settlements), h.settleMarkup(g.ID, res.Settlements))
+	m, err := h.sendToChat(ctx, g.ChatID, h.buildEndGameMessage(ctx, g.ID, res.BankRub, res.Settlements), h.settleMarkup(ctx, g.ID, res.Settlements))
 	if err != nil {
 		logger.Warn(ctx).Err(err).Int64("game_id", g.ID).Msg("send end game message")
 		return
@@ -149,7 +149,7 @@ func (h *Handler) SettlementsChanged(ctx context.Context, g *domain.Game) {
 		logger.Warn(ctx).Err(err).Int64("game_id", g.ID).Msg("list settlements")
 		return
 	}
-	h.editInChat(ctx, g.ChatID, *msgID, h.buildEndGameMessage(ctx, g.ID, g.BankDeltaRub, settlements), h.settleMarkup(g.ID, settlements))
+	h.editInChat(ctx, g.ChatID, *msgID, h.buildEndGameMessage(ctx, g.ID, g.BankDeltaRub, settlements), h.settleMarkup(ctx, g.ID, settlements))
 }
 
 // RequestApplied сообщает о действии, записанном без подтверждения (дилер сам себе).

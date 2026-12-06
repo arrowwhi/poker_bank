@@ -66,6 +66,7 @@ func (a *api) routes(r chi.Router) {
 	r.Post("/games/{id}/cancel", a.cancelGame)
 	r.Post("/games/{id}/transfer_dealer", a.transferDealer)
 	r.Post("/games/{id}/settle", a.settle)
+	r.Post("/games/{id}/settlements/{sid}/mark", a.toggleSettlement)
 
 	r.Get("/stats/me", a.myStats)
 	r.Get("/stats/users/{userID}", a.userStats)
@@ -125,6 +126,18 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		ae = errStatus(http.StatusForbidden, "forbidden", "Отозвать можно только свой запрос")
 	case errors.Is(err, service.ErrGameAlreadyActive):
 		ae = errStatus(http.StatusConflict, "game_exists", "В этой группе уже идёт игра")
+	case errors.Is(err, service.ErrGameNotFinished):
+		ae = errStatus(http.StatusConflict, "not_finished", "Игра ещё не завершена")
+	case errors.Is(err, service.ErrAlreadyMarked):
+		ae = errStatus(http.StatusConflict, "already_marked", "Уже отмечено")
+	case errors.Is(err, service.ErrNotInSettlements):
+		ae = errStatus(http.StatusConflict, "not_in_settlements", "Вас нет в переводах этой игры")
+	case errors.Is(err, service.ErrSettlementNotFound):
+		ae = errStatus(http.StatusNotFound, "settlement_not_found", "Перевод не найден")
+	case errors.Is(err, service.ErrNotYourSettlement):
+		ae = errStatus(http.StatusForbidden, "not_your_settlement", "Это не ваш перевод")
+	case errors.Is(err, service.ErrSettlementClosed):
+		ae = errStatus(http.StatusConflict, "settlement_closed", "Перевод уже закрыт")
 	case errors.Is(err, service.ErrBadRate):
 		ae = errStatus(http.StatusUnprocessableEntity, "bad_rate", "Курс rebuy не пропорционален buy-in")
 	default:
@@ -765,36 +778,38 @@ func (a *api) transferDealer(w http.ResponseWriter, r *http.Request) {
 
 // ── итоги ──
 
+// settle — общая кнопка «Я оплатил / получил»: отмечает все переводы вызывающего в игре.
 func (a *api) settle(w http.ResponseWriter, r *http.Request) {
 	g, err := a.game(r)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	ctx, uid := r.Context(), me(r)
-	if g.Status != domain.GameStatusFinished {
-		a.fail(w, r, errStatus(http.StatusConflict, "not_finished", "Игра ещё не завершена"))
+	ctx := r.Context()
+	if err := a.games.MarkSettlementsByPlayer(ctx, g, me(r)); err != nil {
+		a.fail(w, r, err)
 		return
 	}
+	a.notifier.SettlementsChanged(ctx, g)
+	a.respondGame(w, r, g.ID)
+}
 
-	changed, err := a.games.MarkSettlementsByPlayer(ctx, g.ID, uid)
+// toggleSettlement ставит или снимает отметку вызывающего на одном переводе: отправитель —
+// «оплатил», получатель — «получил». Закрытый перевод (оплачен и получен) не меняется.
+func (a *api) toggleSettlement(w http.ResponseWriter, r *http.Request) {
+	g, err := a.game(r)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	if changed == 0 {
-		settlements, err := a.games.ListSettlements(ctx, g.ID)
-		if err != nil {
-			a.fail(w, r, err)
-			return
-		}
-		for _, s := range settlements {
-			if s.FromTgID == uid || s.ToTgID == uid {
-				a.fail(w, r, errStatus(http.StatusConflict, "already_marked", "Уже отмечено"))
-				return
-			}
-		}
-		a.fail(w, r, errStatus(http.StatusConflict, "not_in_settlements", "Вас нет в переводах этой игры"))
+	sid, err := pathInt(r, "sid")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	if _, err := a.games.ToggleSettlement(ctx, g, sid, me(r)); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	a.notifier.SettlementsChanged(ctx, g)

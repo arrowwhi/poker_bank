@@ -139,7 +139,7 @@ func TestSettleCallbackEditsWithMention(t *testing.T) {
 	bot := newTestBot(t, api, h)
 
 	edits := runUntil(t, bot, api, "editMessageText", 1)
-	assertHTML(t, "план переводов", edits[0].body, "• 🟢"+linkEvgeny+" → @zakhaarovv: 1000₽")
+	assertHTML(t, "план переводов", edits[0].body, "1. 🟢"+linkEvgeny+" → @zakhaarovv: 1000₽")
 }
 
 // В ответах на команды экранируются пользовательский @username и угловые скобки подсказок.
