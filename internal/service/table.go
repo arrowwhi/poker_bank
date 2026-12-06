@@ -8,6 +8,7 @@ import (
 	"time"
 
 	infrapg "github.com/arrowwhi/infrastructure/connections/postgres"
+	"github.com/arrowwhi/infrastructure/observability/logger"
 
 	"poker_bank/internal/domain"
 )
@@ -557,8 +558,12 @@ func (s *GameService) EndGame(ctx context.Context, g *domain.Game, dealerID int6
 		return res, nil
 	}
 	s.syncSheetAsync(g.ID)
-	// finish возвращает переводы без ID и флагов — берём записанные.
-	if stored, lErr := s.settlements.ListByGame(ctx, g.ID); lErr == nil {
+	// finish возвращает переводы без ID и флагов — берём записанные. Если перечитать не
+	// удалось, план показывается без кнопок отдельных переводов (у них нет ID).
+	stored, lErr := s.settlements.ListByGame(ctx, g.ID)
+	if lErr != nil {
+		logger.Error(ctx).Int64("game_id", g.ID).Err(lErr).Msg("перечитать переводы после завершения игры")
+	} else {
 		res.Settlements = stored
 	}
 	return res, nil
